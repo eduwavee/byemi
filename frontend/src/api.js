@@ -2,7 +2,18 @@
 // guardando todo en el celular (ver db.js), así que no hace falta pagar un servidor
 // y la app anda sin internet. Las funciones mantienen los mismos nombres y respuestas.
 import { tx, getAll, getByIndex, get, put, remove, getConfig, setConfig, uid, stamp, STORES } from "./db";
-import { DEFAULT_LOYALTY, computeDiscounts, giftStatus, payLabel, paymentSplit, pointsFor, sumPayments } from "./utils";
+import {
+  DEFAULT_LOYALTY,
+  DEFAULT_REMINDERS,
+  REMINDER_KEYS,
+  computeDiscounts,
+  giftStatus,
+  parseDate,
+  payLabel,
+  paymentSplit,
+  pointsFor,
+  sumPayments,
+} from "./utils";
 
 const SESSION_KEY = "byemi:session";
 const MIN_LENGTH = 4;
@@ -30,15 +41,7 @@ const DEFAULTS = {
     otroGoal: 0,
     otroGoalSince: null,
   },
-  reminders: {
-    turno:
-      "¡Hola {nombre}! 💅 Te recuerdo tu turno de {servicio} el {dia} a las {hora}. ¡Te espero! Si no podés venir avisame así libero el horario 🌸",
-    service:
-      "¡Hola {nombre}! 💖 Ya pasaron {semanas} semanas desde tu último service. ¿Querés que te reserve un turno para esta semana?",
-    cumple:
-      "¡Feliz cumple {nombre}! 🎂💅 Te regalo un 10% de descuento en tu próximo service de este mes. ¡Que lo disfrutes mucho!",
-    serviceDays: 21,
-  },
+  reminders: DEFAULT_REMINDERS,
   // precios en 0 = no autocompletar el monto
   catalog: {
     services: [
@@ -57,8 +60,10 @@ const DEFAULTS = {
   agenda: { start: "09:00", end: "19:00", daysOff: [0] },
   // sistema de puntos: reglas y premios, todo editable desde Ajustes
   loyalty: DEFAULT_LOYALTY,
-  // datos del salón que van en los links de las gift cards
-  salon: { phone: "" },
+  // datos del salón: WhatsApp (links), alias para la seña y seña sugerida
+  salon: { phone: "", alias: "", depositDefault: 0 },
+  // insumos: { id, name, qty, min, unit }
+  stock: { items: [] },
 };
 
 const PAY_KEYS = ["efectivo", "transferencia", "mixto"];
@@ -169,7 +174,7 @@ const cleanClient = (body) => {
 
 // un cobro es de la clienta si quedó vinculado a su ficha o, en los cobros viejos, por el nombre
 const isClientEntry = (e, client) =>
-  e.kind !== "giftcard" && (e.clientId ? e.clientId === client.id : sameName(e.name, client.name));
+  !e.kind && (e.clientId ? e.clientId === client.id : sameName(e.name, client.name));
 
 const pointsBalance = (moves, clientId) =>
   moves.reduce((sum, m) => (m.clientId === clientId ? sum + (Number(m.points) || 0) : sum), 0);
@@ -187,8 +192,9 @@ const giftView = (g, today) => ({
 
 function withStats(client, { entries, appointments, photos, points, giftcards, today }) {
   const visits = entries.filter((e) => isClientEntry(e, client));
-  const next = appointments
-    .filter((a) => a.clientId === client.id && a.date >= today && !a.entryId)
+  const mine = appointments.filter((a) => a.clientId === client.id);
+  const next = mine
+    .filter((a) => a.date >= today && !a.entryId && !a.status)
     .map((a) => a.date)
     .sort()[0];
   return {
@@ -202,6 +208,8 @@ function withStats(client, { entries, appointments, photos, points, giftcards, t
     visits: visits.length,
     totalSpent: visits.reduce((s, e) => s + e.amount, 0),
     nextAppointment: next || null,
+    noShows: mine.filter((a) => a.status === "noshow").length,
+    cancellations: mine.filter((a) => a.status === "cancelled").length,
     points: pointsBalance(points, client.id),
     giftCards: giftcards
       .filter((g) => g.clientId === client.id && giftStatus(g, today) === "activa")
@@ -274,6 +282,8 @@ async function appointmentView(a, clientsById) {
     depositMethod: a.depositMethod || "",
     remindedAt: a.remindedAt || null,
     done: !!a.entryId,
+    status: a.status || "",
+    keptDeposit: !!a.forfeitEntryId,
     name: c ? c.name : "",
     phone: c ? c.phone : "",
   };
@@ -342,6 +352,51 @@ function getPreviousRange(range, start) {
 
 const inRange = (start, end) => (r) => r.date >= start && r.date <= end;
 const totals = (rows) => ({ total: rows.reduce((s, r) => s + r.amount, 0), count: rows.length });
+
+const WEEKDAYS = ["Domingo", "Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado"];
+const clientKey = (e) => e.clientId || String(e.name || "").trim().toLowerCase();
+
+// números del período: ticket promedio, clientas nuevas y que volvieron, días y horarios fuertes, faltas
+function buildStats(rows, entries, appointments, clients, start, end) {
+  const services = rows.filter((r) => !r.kind);
+  const servicesTotal = services.reduce((s, r) => s + r.amount, 0);
+  const named = services.filter((r) => r.clientId || (r.name && r.name !== "Clienta"));
+  const inPeriod = new Set(named.map(clientKey));
+  const before = new Set(entries.filter((e) => !e.kind && e.date < start).map(clientKey));
+  const returning = [...inPeriod].filter((k) => before.has(k)).length;
+
+  const weekdays = WEEKDAYS.map((label) => ({ label, total: 0, count: 0 }));
+  for (const r of services) {
+    const w = weekdays[parseDate(r.date).getDay()];
+    w.total += r.amount;
+    w.count += 1;
+  }
+  const appts = appointments.filter(inRange(start, end));
+  const hours = new Map();
+  for (const a of appts) {
+    if (!a.time || a.status === "cancelled") continue;
+    const h = a.time.slice(0, 2);
+    hours.set(h, (hours.get(h) || 0) + 1);
+  }
+  return {
+    ticket: services.length ? servicesTotal / services.length : 0,
+    visits: services.length,
+    newClients: clients.filter((c) => {
+      const d = (c.createdAt || "").slice(0, 10);
+      return d >= start && d <= end;
+    }).length,
+    returning,
+    firstTime: inPeriod.size - returning,
+    weekdays: [...weekdays.slice(1), weekdays[0]], // de lunes a domingo
+    topHours: [...hours]
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 3)
+      .map(([h, count]) => ({ hour: `${h}:00`, count })),
+    appointments: appts.filter((a) => a.status !== "cancelled").length,
+    noShows: appts.filter((a) => a.status === "noshow").length,
+    cancellations: appts.filter((a) => a.status === "cancelled").length,
+  };
+}
 
 function buildSummary(entries, expenses, start, end) {
   const rows = entries.filter(inRange(start, end));
@@ -554,6 +609,8 @@ async function normalizeBackup(data) {
     service: r.service || "",
     deposit: Number(r.deposit) || 0,
     depositMethod: cleanDepositMethod(r.depositMethod),
+    status: ["noshow", "cancelled"].includes(r.status) ? r.status : "",
+    forfeitEntryId: r.forfeitEntryId || null,
     entryId: pick(r, "entryId", "entry_id") || null,
     remindedAt: pick(r, "remindedAt", "reminded_at") || null,
     createdAt: isoFrom(pick(r, "createdAt", "created_at")),
@@ -723,6 +780,11 @@ export const api = {
       for (const appt of await d(s.appointments.index("entryId").getAll(id))) {
         s.appointments.put({ ...appt, entryId: null });
       }
+      if (entry?.kind === "sena") {
+        for (const appt of await d(s.appointments.getAll())) {
+          if (appt.forfeitEntryId === id) s.appointments.put({ ...appt, forfeitEntryId: null });
+        }
+      }
       // se devuelven los puntos ganados y los canjeados con ese cobro
       for (const key of await d(s.points.index("entryId").getAllKeys(id))) s.points.delete(key);
       // y la gift card usada vuelve a tener saldo
@@ -772,11 +834,14 @@ export const api = {
   resetGoal: async () => setConfig("split", { ...(await readConfig("split")), otroGoalSince: todayStr() }),
 
   async getSummary(range, date) {
-    const [entries, expenses] = await Promise.all([getAll("entries"), getAll("expenses")]);
+    const [entries, expenses, appointments, clients] = await Promise.all(
+      ["entries", "expenses", "appointments", "clients"].map(getAll)
+    );
     const { start, end } = range === "week" ? getWeekRange(date) : getMonthRange(date);
     const prev = getPreviousRange(range, start);
     return {
       ...buildSummary(entries, expenses, start, end),
+      stats: buildStats(entries.filter(inRange(start, end)), entries, appointments, clients, start, end),
       previous: { ...prev, ...totals(entries.filter(inRange(prev.start, prev.end))) },
     };
   },
@@ -811,10 +876,12 @@ export const api = {
     return setConfig("agenda", { start, end, daysOff: [...new Set(days)] });
   },
   getReminderConfig: () => readConfig("reminders"),
-  async saveReminderConfig({ turno, service, cumple, serviceDays }) {
-    const days = Number(serviceDays);
-    if (!turno || !service || !cumple || !days || days < 1) fail("Completá los mensajes y los días");
-    return setConfig("reminders", { turno: String(turno), service: String(service), cumple: String(cumple), serviceDays: days });
+  async saveReminderConfig(body) {
+    const days = Number(body.serviceDays);
+    if (REMINDER_KEYS.some((k) => !String(body[k] || "").trim()) || !days || days < 1) fail("Completá los mensajes y los días");
+    const out = { serviceDays: days };
+    for (const k of REMINDER_KEYS) out[k] = String(body[k]);
+    return setConfig("reminders", out);
   },
 
   // ----- clientas -----
@@ -878,7 +945,80 @@ export const api = {
   deleteAppointment: (id) => remove("appointments", id),
 
   getSalon: () => readConfig("salon"),
-  saveSalon: ({ phone }) => setConfig("salon", { phone: String(phone || "").trim() }),
+  async saveSalon(body) {
+    const current = await readConfig("salon");
+    const next = { ...current, ...body };
+    return setConfig("salon", {
+      phone: String(next.phone || "").trim(),
+      alias: String(next.alias || "").trim(),
+      depositDefault: Math.max(0, Number(next.depositDefault) || 0),
+    });
+  },
+
+  // ----- insumos -----
+  getStock: async () => (await readConfig("stock")).items || [],
+  async saveStock(items) {
+    const clean = (Array.isArray(items) ? items : [])
+      .map((x) => ({
+        id: x.id || uid(),
+        name: String(x.name || "").trim(),
+        qty: Math.max(0, Number(x.qty) || 0),
+        min: Math.max(0, Number(x.min) || 0),
+        unit: String(x.unit || "").trim(),
+      }))
+      .filter((x) => x.name);
+    await setConfig("stock", { items: clean });
+    return clean;
+  },
+  async adjustStock(id, delta) {
+    const items = (await readConfig("stock")).items || [];
+    const next = items.map((x) => (x.id === id ? { ...x, qty: Math.max(0, (Number(x.qty) || 0) + delta) } : x));
+    await setConfig("stock", { items: next });
+    return next;
+  },
+
+  // ----- faltas y cancelaciones -----
+  // status: "" (normal) | "noshow" (no vino) | "cancelled" (canceló). Si se queda con la seña, se anota en la Caja.
+  async setAppointmentStatus(id, status, { keepDeposit = false } = {}) {
+    const clean = ["noshow", "cancelled"].includes(status) ? status : "";
+    return tx(["appointments", "entries", "clients"], "readwrite", async (s, d) => {
+      const appt = await d(s.appointments.get(id));
+      if (!appt) fail("Turno no encontrado");
+      if (appt.entryId && clean) fail("Ese turno ya está cobrado");
+      let forfeitEntryId = appt.forfeitEntryId || null;
+      if (forfeitEntryId && (!clean || !keepDeposit)) {
+        s.entries.delete(forfeitEntryId);
+        forfeitEntryId = null;
+      }
+      if (clean && keepDeposit && appt.deposit > 0 && !forfeitEntryId) {
+        const client = await d(s.clients.get(appt.clientId));
+        const entry = {
+          id: uid(),
+          date: todayStr(),
+          time: new Date().toLocaleTimeString("es-AR", { hour: "2-digit", minute: "2-digit" }),
+          createdAt: stamp(),
+          name: client?.name || "Clienta",
+          clientId: appt.clientId,
+          amount: appt.deposit,
+          gross: appt.deposit,
+          discounts: [],
+          serviceType: clean === "noshow" ? "Seña (no vino)" : "Seña (canceló)",
+          extras: [],
+          payMethod: "",
+          cashPart: 0,
+          deposit: appt.deposit,
+          depositMethod: cleanDepositMethod(appt.depositMethod),
+          kind: "sena",
+        };
+        s.entries.put(entry);
+        forfeitEntryId = entry.id;
+      }
+      const updated = { ...appt, status: clean, forfeitEntryId };
+      s.appointments.put(updated);
+      const client = await d(s.clients.get(appt.clientId));
+      return appointmentView(updated, new Map(client ? [[client.id, client]] : []));
+    });
+  },
 
   // ----- puntos -----
   getLoyalty: () => readConfig("loyalty"),

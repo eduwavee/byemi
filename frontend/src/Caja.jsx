@@ -849,6 +849,10 @@ export default function Caja({
                 </div>
               </div>
 
+              {summaryData.stats && (summaryData.stats.visits > 0 || summaryData.stats.appointments > 0) && (
+                <StatsSection stats={summaryData.stats} />
+              )}
+
               {summaryData.total > 0 && summaryData.byMethod && (
                 <div className="summarySection">
                   <div className="fieldLabel">Cómo te pagaron</div>
@@ -932,6 +936,64 @@ export default function Caja({
 
       {editPay && <PaySheet entry={editPay} onClose={() => setEditPay(null)} onSave={(patch) => savePayment(editPay, patch)} />}
     </>
+  );
+}
+
+function StatsSection({ stats }) {
+  const max = Math.max(...stats.weekdays.map((w) => w.total), 1);
+  const best = stats.weekdays.reduce((a, b) => (b.total > a.total ? b : a));
+  return (
+    <div className="summarySection">
+      <div className="fieldLabel">Números del período</div>
+      <div className="statGrid">
+        <div className="statTile">
+          <span>Ticket promedio</span>
+          <b>{fmtMoney(stats.ticket)}</b>
+          <small>{stats.visits} {stats.visits === 1 ? "servicio" : "servicios"}</small>
+        </div>
+        <div className="statTile">
+          <span>Clientas nuevas</span>
+          <b>{stats.newClients}</b>
+          <small>fichas creadas</small>
+        </div>
+        <div className="statTile">
+          <span>Volvieron</span>
+          <b>{stats.returning}</b>
+          <small>{stats.firstTime} vinieron por primera vez</small>
+        </div>
+        <div className="statTile">
+          <span>Faltas</span>
+          <b>{stats.noShows}</b>
+          <small>{stats.cancellations} {stats.cancellations === 1 ? "cancelación" : "cancelaciones"}</small>
+        </div>
+      </div>
+
+      {stats.visits > 0 && (
+        <>
+          <div className="fieldLabel" style={{ marginTop: 14 }}>
+            Por día de la semana {best.total > 0 && <span className="statBest">· el más fuerte: {best.label.toLowerCase()}</span>}
+          </div>
+          <div className="dayBars" role="list">
+            {stats.weekdays.map((w) => (
+              <div key={w.label} className="dayBar" role="listitem" title={`${w.label}: ${fmtMoney(w.total)} (${w.count} ${w.count === 1 ? "servicio" : "servicios"})`}>
+                <span className="dayBarLabel">{w.label.slice(0, 3)}</span>
+                <span className="dayBarTrack">
+                  {w.total > 0 && <span className="dayBarFill" style={{ width: `${(w.total / max) * 100}%` }} />}
+                </span>
+                <span className="dayBarValue">{w.total > 0 ? fmtMoney(w.total) : "—"}</span>
+              </div>
+            ))}
+          </div>
+        </>
+      )}
+
+      {stats.topHours.length > 0 && (
+        <div className="miniRow" style={{ marginTop: 10 }}>
+          <span>Horarios más pedidos</span>
+          <b>{stats.topHours.map((h) => h.hour).join(" · ")}</b>
+        </div>
+      )}
+    </div>
   );
 }
 

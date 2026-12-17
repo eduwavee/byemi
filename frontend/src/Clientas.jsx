@@ -3,8 +3,13 @@ import { api, photoUrl } from "./api";
 import GiftCards from "./GiftCards";
 import {
   MONTHS,
+  firstName,
   giftValueLabel,
+  makeLink,
   rewardDetail,
+  toLocalDateStr,
+  toWhatsAppNumber,
+  PUNTOS_HASH,
   compressImage,
   daysBetween,
   fmtBirthday,
@@ -26,7 +31,19 @@ const toneFor = (name) => {
 
 const byName = (a, b) => a.name.localeCompare(b.name, "es");
 
-export default function Clientas({ today, clients, setClients, reloadClients, catalog, loyalty, flash, onSchedule }) {
+export default function Clientas({
+  today,
+  clients,
+  setClients,
+  reloadClients,
+  catalog,
+  loyalty,
+  salon,
+  flash,
+  onSchedule,
+  giftFor,
+  onGiftForUsed,
+}) {
   const [view, setView] = useState("lista");
   const [query, setQuery] = useState("");
   const [editing, setEditing] = useState(null); // null | "new" | client id
@@ -34,6 +51,15 @@ export default function Clientas({ today, clients, setClients, reloadClients, ca
   const [saving, setSaving] = useState(false);
   const [viewer, setViewer] = useState(null); // { clientId, index }
   const [pointsFor, setPointsFor] = useState(null); // id de la clienta cuyos puntos se ven
+  const [giftPreset, setGiftPreset] = useState(null);
+
+  // llega desde Avisos -> "Regalarle una gift card"
+  useEffect(() => {
+    if (!giftFor) return;
+    setView("gift");
+    setGiftPreset(giftFor);
+    onGiftForUsed();
+  }, [giftFor, onGiftForUsed]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -259,7 +285,15 @@ export default function Clientas({ today, clients, setClients, reloadClients, ca
       </div>
 
       {view === "gift" ? (
-        <GiftCards today={today} clients={clients} catalog={catalog} flash={flash} reloadClients={reloadClients} />
+        <GiftCards
+          today={today}
+          clients={clients}
+          catalog={catalog}
+          flash={flash}
+          reloadClients={reloadClients}
+          presetClientId={giftPreset}
+          onPresetUsed={() => setGiftPreset(null)}
+        />
       ) : view === "ranking" ? (
         <Ranking today={today} clients={clients} />
       ) : (
@@ -319,6 +353,7 @@ export default function Clientas({ today, clients, setClients, reloadClients, ca
         <PointsSheet
           client={clients.find((c) => c.id === pointsFor)}
           loyalty={loyalty}
+          salon={salon}
           flash={flash}
           onChanged={reloadClients}
           onClose={() => setPointsFor(null)}
@@ -328,7 +363,7 @@ export default function Clientas({ today, clients, setClients, reloadClients, ca
   );
 }
 
-function PointsSheet({ client, loyalty, flash, onChanged, onClose }) {
+function PointsSheet({ client, loyalty, salon, flash, onChanged, onClose }) {
   const [history, setHistory] = useState([]);
   const [amount, setAmount] = useState("");
   const [reason, setReason] = useState("");
@@ -387,6 +422,20 @@ function PointsSheet({ client, loyalty, flash, onChanged, onClose }) {
 
   const rewards = loyalty?.rewards || [];
 
+  // tarjeta de puntos animada para mandarle a la clienta
+  const cardLink = makeLink(PUNTOS_HASH, {
+    n: client.name,
+    p: client.points,
+    t: toLocalDateStr(new Date()),
+    r: rewards.map((r) => [r.name, r.points, rewardDetail(r)]),
+    v: Number(loyalty?.perVisit) || 0,
+    e: Number(loyalty?.amountEvery) || 0,
+    q: Number(loyalty?.amountPoints) || 0,
+    w: toWhatsAppNumber(salon?.phone) || undefined,
+  });
+  const cardText = `¡Hola ${firstName(client.name)}! ⭐ Mirá cuántos puntos tenés y qué premios podés canjear: ${cardLink}`;
+  const cardWa = whatsAppLink(client.phone, cardText);
+
   return (
     <div className="sheetBackdrop" onClick={onClose}>
       <div className="sheet" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true" aria-label={`Puntos de ${client.name}`}>
@@ -399,6 +448,14 @@ function PointsSheet({ client, loyalty, flash, onChanged, onClose }) {
         <div className="pointsHero">
           <div className="totalNumber" style={{ fontSize: 40 }}>{client.points}</div>
           <div className="totalLabel">puntos</div>
+        </div>
+        <div className="shareRow" style={{ marginBottom: 16 }}>
+          {cardWa ? (
+            <a className="waBtn shareRowWa" href={cardWa} target="_blank" rel="noreferrer">Mandarle su tarjeta de puntos</a>
+          ) : (
+            <span className="hint">Agregale el WhatsApp en la ficha para mandarle su tarjeta de puntos.</span>
+          )}
+          <a className="secondaryBtn shareLinkBtn" href={cardLink} target="_blank" rel="noreferrer">Ver</a>
         </div>
 
         {rewards.length > 0 && (
@@ -476,6 +533,13 @@ function ClientCard({ c, today, loyaltyOn, onPoints, onEdit, onSchedule, onAddPh
             <span>{lastVisitLabel(c.lastVisit, today)}</span>
             {c.visits > 0 && <span>· {c.visits} {c.visits === 1 ? "visita" : "visitas"}</span>}
           </div>
+          {(c.noShows > 0 || c.cancellations > 0) && (
+            <div className="clientFaltas">
+              {c.noShows > 0 && `Faltó ${c.noShows} ${c.noShows === 1 ? "vez" : "veces"}`}
+              {c.noShows > 0 && c.cancellations > 0 && " · "}
+              {c.cancellations > 0 && `Canceló ${c.cancellations} ${c.cancellations === 1 ? "vez" : "veces"}`}
+            </div>
+          )}
           {c.birthday && <div className="clientBday">🎂 {fmtBirthday(c.birthday)}</div>}
           {(loyaltyOn || c.giftCards.length > 0) && (
             <div className="clientPerks">

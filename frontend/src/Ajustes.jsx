@@ -20,7 +20,7 @@ const EXPORTS = [
   { key: "giftcards", label: "Gift cards" },
 ];
 
-export default function Ajustes({ catalog, setCatalog, agendaCfg, setAgendaCfg, loyalty, setLoyalty, flash, onLogout }) {
+export default function Ajustes({ catalog, setCatalog, agendaCfg, setAgendaCfg, loyalty, setLoyalty, salon, setSalon, flash, onLogout }) {
   return (
     <>
       <div className="sectionIntro">
@@ -30,7 +30,7 @@ export default function Ajustes({ catalog, setCatalog, agendaCfg, setAgendaCfg, 
       <Backup flash={flash} />
       <PriceList catalog={catalog} setCatalog={setCatalog} flash={flash} />
       <Loyalty loyalty={loyalty} setLoyalty={setLoyalty} catalog={catalog} flash={flash} />
-      <SalonPhone flash={flash} />
+      <SalonData salon={salon} setSalon={setSalon} flash={flash} />
       <WorkHours agendaCfg={agendaCfg} setAgendaCfg={setAgendaCfg} flash={flash} />
       <Password flash={flash} onLogout={onLogout} />
     </>
@@ -125,17 +125,16 @@ function PriceList({ catalog, setCatalog, flash }) {
   );
 }
 
-function SalonPhone({ flash }) {
-  const [phone, setPhone] = useState("");
-  useEffect(() => {
-    api.getSalon().then((s) => setPhone(s.phone || "")).catch(() => {});
-  }, []);
+function SalonData({ salon, setSalon, flash }) {
+  const [draft, setDraft] = useState(salon);
+  useEffect(() => setDraft(salon), [salon]);
+  const set = (patch) => setDraft((d) => ({ ...d, ...patch }));
 
   const save = async (e) => {
     e.preventDefault();
     try {
-      await api.saveSalon({ phone });
-      flash("WhatsApp guardado.");
+      setSalon(await api.saveSalon(draft));
+      flash("Datos guardados.");
     } catch {
       flash("No se pudo guardar.");
     }
@@ -144,14 +143,28 @@ function SalonPhone({ flash }) {
   return (
     <form className="card" onSubmit={save}>
       <div className="cardHeader">
-        <h2 className="h2">Tu WhatsApp</h2>
+        <h2 className="h2">Datos del salón</h2>
+      </div>
+      <label className="field">
+        <span className="fieldLabel">Tu WhatsApp</span>
+        <input className="input" type="tel" inputMode="tel" placeholder="Ej: 11 2345 6789" value={draft.phone} onChange={(e) => set({ phone: e.target.value })} />
+        <span className="hint">Para que las clientas te escriban desde los links de gift cards, turnos libres y puntos.</span>
+      </label>
+      <div className="fieldRow">
+        <label className="field">
+          <span className="fieldLabel">Alias o CBU</span>
+          <input className="input" placeholder="Ej: emi.nails.mp" value={draft.alias} onChange={(e) => set({ alias: e.target.value })} />
+        </label>
+        <label className="field">
+          <span className="fieldLabel">Seña sugerida $</span>
+          <input className="input" type="number" min="0" inputMode="numeric" placeholder="0" value={draft.depositDefault || ""} onChange={(e) => set({ depositDefault: e.target.value })} />
+        </label>
       </div>
       <p className="hint" style={{ marginTop: -6 }}>
-        Va en el link de las gift cards, en el botón “Reservar mi turno”, para que la clienta te escriba directo.
+        El alias y la seña van solos en el mensaje de confirmación cuando agendás un turno.
       </p>
-      <div className="form" style={{ marginTop: 12, marginBottom: 0 }}>
-        <input className="input" type="tel" inputMode="tel" placeholder="Ej: 11 2345 6789" value={phone} onChange={(e) => setPhone(e.target.value)} />
-        <button type="submit" className="secondaryBtn">Guardar</button>
+      <div className="formActions">
+        <button type="submit" className="primaryBtn">Guardar datos</button>
       </div>
     </form>
   );

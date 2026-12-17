@@ -1,7 +1,11 @@
 import React, { useState, useEffect, useCallback, useMemo } from "react";
 import { api } from "./api";
+import ShareSlots from "./ShareSlots";
 import {
   addDays,
+  confirmationText,
+  freeGaps,
+  whatsAppLink,
   fmtMoney,
   payLabel,
   PAY_METHODS,
@@ -20,6 +24,9 @@ export default function Agenda({
   clients,
   catalog,
   agendaCfg,
+  salon,
+  setSalon,
+  reminderCfg,
   flash,
   preselectClientId,
   onPreselectUsed,
@@ -30,6 +37,7 @@ export default function Agenda({
   const [appts, setAppts] = useState([]);
   const [loading, setLoading] = useState(true);
   const [sheet, setSheet] = useState(null); // null | { id?, draft }
+  const [sharing, setSharing] = useState(false);
 
   const to = addDays(from, 6);
 
@@ -85,33 +93,34 @@ export default function Agenda({
   const minDuration = Math.max(30, Math.min(...catalog.services.map((s) => s.duration || 60)));
 
   const days = useMemo(() => {
+    const now = new Date();
+    const nowMin = now.getHours() * 60 + now.getMinutes();
     return Array.from({ length: 7 }, (_, i) => {
       const date = addDays(from, i);
       const items = appts.filter((a) => a.date === date);
       const off = agendaCfg.daysOff.includes(parseDate(date).getDay());
-      return { date, items, off, free: off || date < today ? [] : freeGaps(date, items) };
+      const free =
+        off || date < today ? [] : freeGaps({ date, items, agendaCfg, catalog, today, nowMin, minLength: minDuration });
+      return { date, items, off, free };
     });
-
-    function freeGaps(date, items) {
-      let cursor = timeToMin(agendaCfg.start);
-      const end = timeToMin(agendaCfg.end);
-      if (date === today) {
-        const now = new Date();
-        cursor = Math.max(cursor, Math.ceil((now.getHours() * 60 + now.getMinutes()) / 30) * 30);
-      }
-      const busy = items
-        .filter((a) => a.time)
-        .map((a) => [timeToMin(a.time), timeToMin(a.time) + serviceDuration(catalog, a.service)])
-        .sort((a, b) => a[0] - b[0]);
-      const gaps = [];
-      for (const [s, e] of busy) {
-        if (s - cursor >= minDuration) gaps.push([cursor, s]);
-        cursor = Math.max(cursor, e);
-      }
-      if (end - cursor >= minDuration) gaps.push([cursor, end]);
-      return gaps;
-    }
   }, [from, appts, agendaCfg, today, catalog, minDuration]);
+
+  // "No vino" / "Canceló": si dejó seña, se pregunta si se la queda (y va a la Caja)
+  const changeStatus = async (a, status) => {
+    let keepDeposit = false;
+    if (status && a.deposit > 0) {
+      keepDeposit = window.confirm(
+        `${a.name} había dejado ${fmtMoney(a.deposit)} de seña. ¿Te la quedás? Si tocás Aceptar, se anota en la Caja de hoy.`
+      );
+    }
+    try {
+      await api.setAppointmentStatus(a.id, status, { keepDeposit });
+      flash(status === "noshow" ? "Marcado: no vino." : status === "cancelled" ? "Marcado: canceló. El horario quedó libre." : "El turno volvió a estar pendiente.");
+      afterChange();
+    } catch (err) {
+      flash(err.message || "No se pudo cambiar.");
+    }
+  };
 
   const weekLabel = `${fmtShortDate(from)} – ${fmtShortDate(to)}`;
 
@@ -122,6 +131,9 @@ export default function Agenda({
         <p className="sectionSub">
           Horario {agendaCfg.start} a {agendaCfg.end}. Tocá un horario libre para agendar.
         </p>
+        <button className="secondaryBtn shareSlotsBtn" onClick={() => setSharing(true)}>
+          📲 Mandar mis horarios libres
+        </button>
       </div>
 
       <div className="dateNav">
@@ -156,13 +168,19 @@ export default function Agenda({
             )}
 
             {d.items.map((a) => (
-              <div key={a.id} className={`apptRow ${a.done ? "apptDone" : ""}`}>
+              <div key={a.id} className={`apptRow ${a.done ? "apptDone" : ""} ${a.status ? "apptOff" : ""}`}>
                 <button className="apptMain" onClick={() => openEdit(a)} aria-label={`Editar turno de ${a.name}`}>
                   <span className="turnoTime">{a.time || "—"}</span>
                   <span className="apptInfo">
                     <span className="entryName">{a.name}</span>
                     <span className="apptTags">
                       {a.service && <span className="tag">{a.service}</span>}
+                      {a.status && (
+                        <span className="tag tagOff">
+                          {a.status === "noshow" ? "No vino" : "Canceló"}
+                          {a.keptDeposit && " · seña retenida"}
+                        </span>
+                      )}
                       {a.deposit > 0 && (
                         <span className="tag tagMint">
                           Seña {fmtMoney(a.deposit)}
@@ -175,8 +193,12 @@ export default function Agenda({
                 {a.done ? (
                   <span className="doneMark">✓ Vino</span>
                 ) : (
+                  !a.status &&
                   a.date <= today && (
-                    <button className="primaryBtn smallBtn" onClick={() => onAttend(a)}>Vino</button>
+                    <span className="apptBtns">
+                      <button className="ghostBtn smallBtn" onClick={() => changeStatus(a, "noshow")}>No vino</button>
+                      <button className="primaryBtn smallBtn" onClick={() => onAttend(a)}>Vino</button>
+                    </span>
                   )
                 )}
               </div>
@@ -202,17 +224,34 @@ export default function Agenda({
           clients={clients}
           catalog={catalog}
           appts={appts}
+          salon={salon}
+          reminderCfg={reminderCfg}
           flash={flash}
           onClose={() => setSheet(null)}
           onSaved={afterChange}
+          onStatus={changeStatus}
+        />
+      )}
+
+      {sharing && (
+        <ShareSlots
+          today={today}
+          catalog={catalog}
+          agendaCfg={agendaCfg}
+          salon={salon}
+          setSalon={setSalon}
+          flash={flash}
+          onClose={() => setSharing(false)}
         />
       )}
     </>
   );
 }
 
-function TurnoSheet({ sheet, today, clients, catalog, appts, flash, onClose, onSaved }) {
+function TurnoSheet({ sheet, today, clients, catalog, appts, salon, reminderCfg, flash, onClose, onSaved, onStatus }) {
   const [draft, setDraft] = useState(sheet.draft);
+  const [created, setCreated] = useState(null); // turno recién agendado: se ofrece mandar la confirmación
+  const current = sheet.id ? appts.find((a) => a.id === sheet.id) : null;
   const [newClient, setNewClient] = useState({ name: "", phone: "" });
   const [saving, setSaving] = useState(false);
   const set = (patch) => setDraft((d) => ({ ...d, ...patch }));
@@ -228,7 +267,7 @@ function TurnoSheet({ sheet, today, clients, catalog, appts, flash, onClose, onS
     const s = timeToMin(draft.time);
     const e = s + serviceDuration(catalog, draft.service);
     return appts.find((a) => {
-      if (a.id === sheet.id || a.date !== draft.date || !a.time) return false;
+      if (a.id === sheet.id || a.date !== draft.date || !a.time || a.status) return false;
       const as = timeToMin(a.time);
       const ae = as + serviceDuration(catalog, a.service);
       return s < ae && as < e;
@@ -249,10 +288,13 @@ function TurnoSheet({ sheet, today, clients, catalog, appts, flash, onClose, onS
         clientId = created.id;
       }
       const body = { ...draft, clientId, deposit: Number(draft.deposit) || 0 };
-      if (sheet.id) await api.updateAppointment(sheet.id, body);
-      else await api.addAppointment(body);
-      flash(sheet.id ? "Turno actualizado." : "Turno agendado.");
-      onSaved();
+      if (sheet.id) {
+        await api.updateAppointment(sheet.id, body);
+        flash("Turno actualizado.");
+        onSaved();
+      } else {
+        setCreated(await api.addAppointment(body));
+      }
     } catch (err) {
       flash(err.message || "No se pudo guardar el turno.");
     } finally {
@@ -270,6 +312,42 @@ function TurnoSheet({ sheet, today, clients, catalog, appts, flash, onClose, onS
       flash("No se pudo borrar el turno.");
     }
   };
+
+  if (created) {
+    const wa = whatsAppLink(created.phone, confirmationText(created, { reminderCfg, salon, today }));
+    return (
+      <div className="sheetBackdrop" onClick={onSaved}>
+        <div className="sheet" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true" aria-label="Turno agendado">
+          <div className="sheetHandle" aria-hidden="true" />
+          <div className="confirmDone">
+            <div className="confirmCheck" aria-hidden="true">✓</div>
+            <h2 className="h2">¡Turno agendado!</h2>
+            <p className="hint">
+              {created.name} · {created.service || "turno"} · {fmtShortDate(created.date)} {created.time && `a las ${created.time}`}
+            </p>
+          </div>
+          {wa ? (
+            <>
+              <p className="confirmPreview">{confirmationText(created, { reminderCfg, salon, today })}</p>
+              {!created.deposit && !(salon?.alias && salon?.depositDefault > 0) && (
+                <p className="hint">Tip: cargá tu alias y una seña sugerida en Ajustes → Datos del salón y este mensaje ya le pide la seña.</p>
+              )}
+            </>
+          ) : (
+            <p className="hint">Agregale el WhatsApp en la ficha para poder mandarle la confirmación.</p>
+          )}
+          <div className="formActions" style={{ marginTop: 14 }}>
+            <button type="button" className="linkBtn" onClick={onSaved}>Listo</button>
+            {wa && (
+              <a className="waBtn" href={wa} target="_blank" rel="noreferrer" onClick={() => setTimeout(onSaved, 300)}>
+                Mandar confirmación
+              </a>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="sheetBackdrop" onClick={onClose}>
@@ -390,6 +468,32 @@ function TurnoSheet({ sheet, today, clients, catalog, appts, flash, onClose, onS
         {overlap && (
           <div className="warnBox">
             Se superpone con el turno de {overlap.name} a las {overlap.time}.
+          </div>
+        )}
+
+        {current && !current.done && (
+          <div className="statusRow">
+            {current.status ? (
+              <>
+                <span className="hint">
+                  {current.status === "noshow" ? "Marcado: no vino." : "Marcado: canceló."}
+                  {current.keptDeposit && " La seña quedó anotada en la Caja."}
+                </span>
+                <button type="button" className="linkBtn" onClick={() => onStatus(current, "")}>Volver a pendiente</button>
+              </>
+            ) : (
+              <>
+                {current.phone && (
+                  <a className="waBtn" href={whatsAppLink(current.phone, confirmationText(current, { reminderCfg, salon, today }))} target="_blank" rel="noreferrer">
+                    Mandar confirmación
+                  </a>
+                )}
+                {current.date <= today && (
+                  <button type="button" className="ghostBtn smallBtn" onClick={() => onStatus(current, "noshow")}>No vino</button>
+                )}
+                <button type="button" className="ghostBtn smallBtn" onClick={() => onStatus(current, "cancelled")}>Canceló</button>
+              </>
+            )}
           </div>
         )}
 

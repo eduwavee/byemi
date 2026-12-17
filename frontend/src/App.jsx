@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback, useMemo } from "react";
 import { api } from "./api";
 import { askPersistentStorage } from "./db";
-import { toLocalDateStr, DEFAULT_CATALOG, DEFAULT_AGENDA, DEFAULT_LOYALTY } from "./utils";
+import { toLocalDateStr, lowStock, DEFAULT_CATALOG, DEFAULT_AGENDA, DEFAULT_LOYALTY } from "./utils";
 import { INSPO_PHOTOS, INSTAGRAM_URL, INSTAGRAM_HANDLE } from "./inspo";
 import Caja from "./Caja";
 import Agenda from "./Agenda";
@@ -13,7 +13,9 @@ import Recordatorios, {
   birthdaysToday,
   dueForService,
   pendingTurnos,
+  pointsNews,
   readBirthdaySent,
+  readPointsSent,
   readSent,
 } from "./Recordatorios";
 import "./styles.css";
@@ -69,6 +71,9 @@ function Main({ onLogout }) {
   const [catalog, setCatalog] = useState(DEFAULT_CATALOG);
   const [agendaCfg, setAgendaCfg] = useState(DEFAULT_AGENDA);
   const [loyalty, setLoyalty] = useState(DEFAULT_LOYALTY);
+  const [salon, setSalon] = useState({ phone: "", alias: "", depositDefault: 0 });
+  const [stock, setStock] = useState([]);
+  const [giftFor, setGiftFor] = useState(null); // clienta a la que se le arma una gift card desde Avisos
   const [preselectClientId, setPreselectClientId] = useState(null);
   const [cajaPrefill, setCajaPrefill] = useState(null);
   const [toast, setToast] = useState(null);
@@ -107,6 +112,8 @@ function Main({ onLogout }) {
     api.getCatalog().then(setCatalog).catch(() => {});
     api.getAgendaConfig().then(setAgendaCfg).catch(() => {});
     api.getLoyalty().then(setLoyalty).catch(() => {});
+    api.getSalon().then(setSalon).catch(() => {});
+    api.getStock().then(setStock).catch(() => {});
   }, [reloadAll]);
 
   // los datos viven solo en este celular: si hace mas de una semana que no hay backup, se avisa
@@ -127,8 +134,16 @@ function Main({ onLogout }) {
       (c) => sent[c.id] !== c.lastVisit
     );
     const bdays = birthdaysToday(clients, today).filter((c) => bdaySent[c.id] !== today.slice(0, 4));
-    return pendingTurnos(appointments, today).length + dueUnsent.length + bdays.length;
-  }, [clients, appointments, today, reminderCfg.serviceDays]);
+    const pointsSent = readPointsSent();
+    const prizes = pointsNews(clients, loyalty).filter((c) => pointsSent[c.id] !== c.points);
+    return (
+      pendingTurnos(appointments, today).length +
+      dueUnsent.length +
+      bdays.length +
+      prizes.length +
+      lowStock(stock).length
+    );
+  }, [clients, appointments, today, reminderCfg.serviceDays, loyalty, stock]);
 
   const goTo = (key) => {
     setTab(key);
@@ -155,6 +170,12 @@ function Main({ onLogout }) {
   };
 
   const clearPreselect = useCallback(() => setPreselectClientId(null), []);
+  const clearGiftFor = useCallback(() => setGiftFor(null), []);
+
+  const giftTo = (clientId) => {
+    setGiftFor(clientId);
+    goTo("clientas");
+  };
 
   return (
     <div className="page">
@@ -205,6 +226,9 @@ function Main({ onLogout }) {
               clients={clients}
               catalog={catalog}
               agendaCfg={agendaCfg}
+              salon={salon}
+              setSalon={setSalon}
+              reminderCfg={reminderCfg}
               flash={flash}
               preselectClientId={preselectClientId}
               onPreselectUsed={clearPreselect}
@@ -220,8 +244,11 @@ function Main({ onLogout }) {
               reloadClients={loadClients}
               catalog={catalog}
               loyalty={loyalty}
+              salon={salon}
               flash={flash}
               onSchedule={scheduleFor}
+              giftFor={giftFor}
+              onGiftForUsed={clearGiftFor}
             />
           )}
           {tab === "avisos" && (
@@ -232,9 +259,13 @@ function Main({ onLogout }) {
               setAppointments={setAppointments}
               reminderCfg={reminderCfg}
               setReminderCfg={setReminderCfg}
+              loyalty={loyalty}
+              stock={stock}
+              setStock={setStock}
               flash={flash}
               onGoToAgenda={() => goTo("agenda")}
               onAttend={attend}
+              onGift={giftTo}
             />
           )}
           {tab === "ajustes" && (
@@ -245,6 +276,8 @@ function Main({ onLogout }) {
               setAgendaCfg={setAgendaCfg}
               loyalty={loyalty}
               setLoyalty={setLoyalty}
+              salon={salon}
+              setSalon={setSalon}
               flash={flash}
               onLogout={onLogout}
             />

@@ -134,8 +134,11 @@ export const whatsAppLink = (phone, text) => {
   return num ? `https://wa.me/${num}${query}` : "";
 };
 
+// "el {dia}" con dia = hoy / mañana quedaría "el mañana": se saca el artículo
 export const fillTemplate = (template, vars) =>
-  template.replace(/\{(\w+)\}/g, (match, key) => (vars[key] !== undefined ? vars[key] : match));
+  template
+    .replace(/\{(\w+)\}/g, (match, key) => (vars[key] !== undefined ? vars[key] : match))
+    .replace(/\b([Ee])l (hoy|mañana)\b/g, (m, e, day) => (e === "E" ? day[0].toUpperCase() + day.slice(1) : day));
 
 export const firstName = (name) => String(name || "").trim().split(/\s+/)[0];
 
@@ -327,4 +330,109 @@ export function readGiftLink(hash) {
   } catch {
     return null;
   }
+}
+
+// ---------- mensajes de WhatsApp ----------
+
+export const DEFAULT_REMINDERS = {
+  turno:
+    "¡Hola {nombre}! 💅 Te recuerdo tu turno de {servicio} el {dia} a las {hora}. ¡Te espero! Si no podés venir avisame así libero el horario 🌸",
+  service:
+    "¡Hola {nombre}! 💖 Ya pasaron {semanas} semanas desde tu último service. ¿Querés que te reserve un turno para esta semana?",
+  cumple:
+    "¡Feliz cumple {nombre}! 🎂💅 Te regalo un 10% de descuento en tu próximo service de este mes. ¡Que lo disfrutes mucho!",
+  confirmar:
+    "¡Hola {nombre}! 💅 Te agendé {servicio} el {dia} a las {hora}. Para confirmarlo mandame la seña de {sena} al alias {alias}. ¡Gracias!",
+  confirmado:
+    "¡Hola {nombre}! 💅 Quedó confirmado tu turno de {servicio} el {dia} a las {hora}. Ya recibí tu seña de {sena}. ¡Te espero!",
+  puntos:
+    "¡Hola {nombre}! ⭐ Ya juntaste {puntos} puntos y podés canjear: {premio}. ¿Te reservo un turno así lo usás?",
+  puntosCerca:
+    "¡Hola {nombre}! ⭐ Tenés {puntos} puntos: te faltan solo {faltan} para {premio}. ¿Te reservo un turno?",
+  serviceDays: 21,
+};
+
+export const REMINDER_KEYS = ["turno", "service", "cumple", "confirmar", "confirmado", "puntos", "puntosCerca"];
+
+// ---------- premios cerca / listos ----------
+
+const NEAR_SHARE = 0.25; // "cerca" = le falta menos del 25% del premio
+
+// el mejor premio que ya puede canjear y el próximo que le falta
+export function rewardStatus(points, rewards) {
+  const list = [...(rewards || [])].sort((a, b) => a.points - b.points);
+  const ready = list.filter((r) => r.points <= points).pop() || null;
+  const next = list.find((r) => r.points > points) || null;
+  const near = next && next.points - points <= Math.max(5, next.points * NEAR_SHARE) ? next : null;
+  return { ready, next, near, missing: next ? next.points - points : 0 };
+}
+
+// ---------- insumos ----------
+
+export const lowStock = (items) => (items || []).filter((x) => Number(x.qty) <= Number(x.min));
+
+// ---------- huecos libres de la agenda ----------
+
+// huecos [inicio, fin] en minutos de un día, según el horario y los turnos que ocupan lugar
+export function freeGaps({ date, items, agendaCfg, catalog, today, nowMin, minLength }) {
+  let cursor = timeToMin(agendaCfg.start);
+  const end = timeToMin(agendaCfg.end);
+  if (date === today && nowMin !== undefined) cursor = Math.max(cursor, Math.ceil(nowMin / 30) * 30);
+  const busy = items
+    .filter((a) => a.time && !a.status)
+    .map((a) => [timeToMin(a.time), timeToMin(a.time) + serviceDuration(catalog, a.service)])
+    .sort((a, b) => a[0] - b[0]);
+  const gaps = [];
+  for (const [s, e] of busy) {
+    if (s - cursor >= minLength) gaps.push([cursor, s]);
+    cursor = Math.max(cursor, e);
+  }
+  if (end - cursor >= minLength) gaps.push([cursor, end]);
+  return gaps;
+}
+
+// horarios de inicio posibles para un servicio dentro de los huecos (cada 30 min)
+export function startTimes(gaps, duration, step = 30) {
+  const out = [];
+  for (const [s, e] of gaps) {
+    for (let t = s; t + duration <= e; t += step) out.push(t);
+  }
+  return out;
+}
+
+// ---------- links públicos (turnos libres y tarjeta de puntos) ----------
+
+export const TURNOS_HASH = "#turnos=";
+export const PUNTOS_HASH = "#puntos=";
+
+export const makeLink = (prefix, data, origin = window.location.origin) =>
+  `${origin}/${prefix}${toBase64Url(JSON.stringify(data))}`;
+
+export function readLinkData(hash, prefix) {
+  if (!hash || !hash.startsWith(prefix)) return null;
+  try {
+    return JSON.parse(fromBase64Url(hash.slice(prefix.length)));
+  } catch {
+    return null;
+  }
+}
+
+// ---------- confirmación de turno ----------
+
+export const dayWord = (date, today) =>
+  date === today ? "hoy" : date === addDays(today, 1) ? "mañana" : fmtDateLabel(date);
+
+// con seña ya pagada: "confirmado"; si hay alias y seña sugerida: pide la seña; si no, el recordatorio común
+export function confirmationText(a, { reminderCfg, salon, today }) {
+  const vars = {
+    nombre: firstName(a.name),
+    servicio: a.service || "uñas",
+    dia: dayWord(a.date, today),
+    hora: a.time || "la hora que acordamos",
+    alias: salon?.alias || "",
+    sena: fmtMoney(a.deposit > 0 ? a.deposit : salon?.depositDefault || 0),
+  };
+  if (a.deposit > 0) return fillTemplate(reminderCfg.confirmado, vars);
+  if (salon?.alias && salon?.depositDefault > 0) return fillTemplate(reminderCfg.confirmar, vars);
+  return fillTemplate(reminderCfg.turno, vars);
 }

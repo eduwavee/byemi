@@ -20,7 +20,7 @@ const WA_TEXT = "¡Hola {nombre}! 🎁 Te llegó un regalo de by Emi. Abrilo ac�
 
 const STATUS_LABEL = { activa: "Activa", usada: "Usada", vencida: "Vencida" };
 
-export default function GiftCards({ today, clients, catalog, flash, reloadClients }) {
+export default function GiftCards({ today, clients, catalog, flash, reloadClients, presetClientId, onPresetUsed }) {
   const [cards, setCards] = useState([]);
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useState("activas");
@@ -46,13 +46,13 @@ export default function GiftCards({ today, clients, catalog, flash, reloadClient
     [cards, filter]
   );
 
-  const openNew = () =>
+  const openNew = (clientId = "", message = DEFAULT_MESSAGE) =>
     setEditor({
       draft: {
-        clientId: "",
+        clientId,
         newClient: { name: "", phone: "" },
         from: "",
-        message: DEFAULT_MESSAGE,
+        message,
         kind: "service",
         service: catalog.services[0]?.name || "",
         amount: "",
@@ -80,6 +80,14 @@ export default function GiftCards({ today, clients, catalog, flash, reloadClient
         price: c.price || "",
       },
     });
+
+  // desde Avisos (cumpleaños): abre una nueva ya dirigida a esa clienta
+  useEffect(() => {
+    if (!presetClientId) return;
+    openNew(presetClientId, "¡Feliz cumple! 🎂 Un mimo para tus manos 💅");
+    onPresetUsed();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [presetClientId]);
 
   const afterSave = async (saved, isNew) => {
     setEditor(null);
@@ -112,7 +120,7 @@ export default function GiftCards({ today, clients, catalog, flash, reloadClient
             Todas
           </button>
         </div>
-        <button className="primaryBtn" onClick={openNew}>+ Nueva</button>
+        <button className="primaryBtn" onClick={() => openNew()}>+ Nueva</button>
       </div>
 
       {loading ? (

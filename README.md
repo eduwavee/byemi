@@ -38,6 +38,7 @@ La app tiene cinco pestañas: **Caja**, **Agenda**, **Clientas**, **Avisos** y *
 | **Reparto del día** | El total se divide en **Insumos**, **Ganancia** y una tercera parte con nombre propio (por ejemplo "Meta: Televisor"). Los porcentajes se editan y tienen que sumar 100 %. Un gráfico de anillo muestra cuánto va a cada lado. |
 | **Meta de ahorro** | Se le pone un monto a la tercera parte y aparece una barra de progreso con lo acumulado y lo que falta. Se puede reiniciar cuando se cumple. |
 | **Resumen** | Semanal o mensual: total cobrado, comparación con el período anterior, gastos, lo que queda (cobrado − gastos), desglose por tipo de servicio y por día. |
+| **Números del período** | Ticket promedio, clientas nuevas, cuántas volvieron y cuántas vinieron por primera vez, faltas y cancelaciones, cuánto se cobra cada día de la semana (con el día más fuerte) y los horarios más pedidos. |
 | **Historial** | Lista de todos los días con cobros, para volver a cualquiera. |
 
 **Agenda**
@@ -48,6 +49,9 @@ La app tiene cinco pestañas: **Caja**, **Agenda**, **Clientas**, **Avisos** y *
 | **Horarios libres** | Calcula los huecos de cada día según el horario de trabajo y la duración de cada servicio (un Kapping ocupa 90 min, unas Esculpidas 120). Tocar un hueco abre un turno nuevo en ese horario. |
 | **Turnos con seña** | Cada turno lleva clienta, día, hora, servicio y la seña que dejó. Se puede crear la clienta desde el mismo turno. |
 | **"Vino" → cobrar** | Cuando la clienta llega, el turno pasa a la Caja con el nombre y el servicio cargados, y avisa cuánto falta cobrar descontando la seña. Al guardar el cobro, el turno queda como atendido. Si se borra el cobro, vuelve a pendiente. |
+| **No vino / Canceló** | El turno queda tachado y libera el horario. Si había seña, pregunta si se la queda: en ese caso la seña entra a la Caja como "Seña (no vino)" o "Seña (canceló)". Se puede volver a pendiente. Las faltas y cancelaciones se cuentan en la ficha de la clienta. |
+| **Confirmación por WhatsApp** | Al agendar un turno aparece el mensaje listo para mandarle. Si se cargó un alias y una seña sugerida en Ajustes, le pide la seña al alias; si ya dejó seña, le confirma que la recibió. |
+| **Mandar mis horarios libres** | Arma un link con los horarios libres de la semana (o 2 o 3 semanas) para los servicios elegidos, con o sin precios. La clienta lo abre, elige servicio, día y hora, y le escribe por WhatsApp con el turno ya armado. Muestra una foto de la agenda del momento en que se mandó: cuando se llena, se manda uno nuevo. |
 
 **Clientas**
 
@@ -59,6 +63,7 @@ La app tiene cinco pestañas: **Caja**, **Agenda**, **Clientas**, **Avisos** y *
 | **Ranking** | Las que más vienen, las que más invierten y las que hace más de 60 días que no vienen ni tienen turno, con un botón para escribirles. |
 | **Búsqueda** | Por nombre, servicio o nota. Desde la ficha se agenda un turno directo. |
 | **Puntos** | Cada ficha muestra los puntos de la clienta. Desde ahí se ve el historial, se suman o restan puntos a mano (con motivo) y se canjean premios. |
+| **Tarjeta de puntos** | Un link para mandarle a la clienta: ve sus puntos contando hacia arriba, cuánto le falta para cada premio y cuáles ya puede canjear, con un botón para reservar. |
 | **Gift cards** | Tarjetas de regalo virtuales para una clienta con ficha o para una nueva (la ficha se arma sola). Valen por un servicio o por un monto en pesos (con saldo si se usa de a partes), con mensaje, "de parte de", vencimiento y cinco diseños. Se mandan como **link**: al abrirlo, la clienta ve una caja de regalo que se abre con confeti y su tarjeta adentro, con el código, la fecha de vencimiento y un botón para reservar turno por WhatsApp. Los datos viajan dentro del link (después del `#`), así que no hace falta servidor. También se pueden mandar como imagen. Si la pagaron, el cobro queda anotado en la Caja con su forma de pago. |
 
 **Ajustes → Puntos y premios**
@@ -74,9 +79,11 @@ La app tiene cinco pestañas: **Caja**, **Agenda**, **Clientas**, **Avisos** y *
 |---|---|
 | **Recordatorio de turno** | Turnos de hoy y mañana que todavía no tienen aviso. Un toque abre WhatsApp con el mensaje armado y el turno queda marcado como recordado. |
 | **Les toca service** | Clientas que pasaron N días desde la última visita (21 por defecto) y no tienen turno. |
-| **Cumpleaños** | Las que cumplen hoy y en los próximos 7 días, con un saludo listo (y un descuento, si se quiere). |
-| **Mensajes editables** | Los tres textos se personalizan con variables: `{nombre}`, `{servicio}`, `{dia}`, `{hora}`, `{semanas}`. |
-| **Contador** | La pestaña muestra un globito con la cantidad de avisos pendientes. |
+| **Cumpleaños** | Las que cumplen hoy y en los próximos 7 días, con un saludo listo (y un descuento, si se quiere). El 🎁 abre una gift card nueva para ella. |
+| **Premios de puntos** | Clientas que ya pueden canjear un premio o a las que les falta poco, con un mensaje listo para avisarles. |
+| **Insumos** | Lista de materiales con cantidad y mínimo. Se suma o resta con + y −, y lo que queda por debajo del mínimo aparece en "Para comprar". |
+| **Mensajes editables** | Los textos (recordatorio, service, cumpleaños, confirmación, puntos) se personalizan con variables: `{nombre}`, `{servicio}`, `{dia}`, `{hora}`, `{semanas}`, `{sena}`, `{alias}`, `{puntos}`, `{premio}`, `{faltan}`. |
+| **Contador** | La pestaña muestra un globito con la cantidad de avisos pendientes, incluidos los premios sin avisar y los insumos por reponer. |
 
 **Ajustes**
 
@@ -84,6 +91,7 @@ La app tiene cinco pestañas: **Caja**, **Agenda**, **Clientas**, **Avisos** y *
 |---|---|
 | **Lista de precios** | Servicios (precio y duración) y extras (precio). En 0, el monto no se autocompleta. |
 | **Horario de trabajo** | Hora de entrada y salida, y días que se trabaja. Lo usa la Agenda para calcular los huecos. |
+| **Datos del salón** | WhatsApp del salón (para los links que se mandan), alias o CBU y seña sugerida (para el mensaje de confirmación). |
 | **Clave de acceso** | Se crea la primera vez que se abre la app y protege los datos si alguien agarra el celular. |
 | **Backup** | Backup completo en JSON (con fotos) que se comparte a Drive, mail o WhatsApp, y planillas CSV (ingresos, gastos, clientas, turnos) que abren bien en Excel en español (separador `;` y acentos). Un aviso en la Caja recuerda hacerlo si pasó más de una semana. |
 | **Celular nuevo** | "Cargar un backup" restaura todo en otro celular. También acepta el backup de la versión vieja con servidor. |
@@ -114,9 +122,16 @@ frontend/                     PWA (React + Vite), sin backend
   src/
     App.jsx                   clave, pestañas, estado compartido y aviso de backup
     Caja.jsx                  cobros, gastos, reparto, meta y resumen
-    Agenda.jsx                semana, horarios libres y turnos
+    Agenda.jsx                semana, horarios libres, turnos, faltas y confirmación
+    ShareSlots.jsx            armado del link de horarios libres
     Clientas.jsx              fichas, fotos y ranking
-    Recordatorios.jsx         avisos de turno, service y cumpleaños
+    Recordatorios.jsx         avisos de turno, service, cumpleaños y premios
+    Stock.jsx                 insumos y lista para comprar
+    GiftCards.jsx             gift cards: lista, editor y envío
+    GiftArt.jsx               diseño de la tarjeta (pantalla y PNG)
+    GiftReveal.jsx            página pública del link de regalo (caja animada)
+    TurnosPage.jsx            página pública del link de horarios libres
+    PuntosPage.jsx            página pública de la tarjeta de puntos
     Ajustes.jsx               backup y restauración, precios, horario y clave
     Login.jsx                 crear clave / ingresar
     db.js                     ⭐ base local (IndexedDB)

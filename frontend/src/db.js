@@ -2,9 +2,9 @@
 // todo lo que antes guardaba el servidor ahora vive en el navegador de la app instalada.
 
 const DB_NAME = "byemi";
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
-export const STORES = ["entries", "expenses", "clients", "appointments", "photos", "config"];
+export const STORES = ["entries", "expenses", "clients", "appointments", "photos", "config", "giftcards", "points"];
 
 let dbPromise = null;
 
@@ -25,6 +25,9 @@ function open() {
       make("appointments", ["date", "clientId", "entryId"]);
       make("photos", ["clientId"]);
       make("config");
+      // version 2: gift cards y movimientos de puntos
+      make("giftcards", ["clientId"]);
+      make("points", ["clientId", "entryId"]);
     };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);

@@ -1,7 +1,10 @@
-import React, { useState, useMemo, useRef } from "react";
+import React, { useState, useMemo, useRef, useEffect } from "react";
 import { api, photoUrl } from "./api";
+import GiftCards from "./GiftCards";
 import {
   MONTHS,
+  giftValueLabel,
+  rewardDetail,
   compressImage,
   daysBetween,
   fmtBirthday,
@@ -23,13 +26,14 @@ const toneFor = (name) => {
 
 const byName = (a, b) => a.name.localeCompare(b.name, "es");
 
-export default function Clientas({ today, clients, setClients, catalog, flash, onSchedule }) {
+export default function Clientas({ today, clients, setClients, reloadClients, catalog, loyalty, flash, onSchedule }) {
   const [view, setView] = useState("lista");
   const [query, setQuery] = useState("");
   const [editing, setEditing] = useState(null); // null | "new" | client id
   const [draft, setDraft] = useState(EMPTY);
   const [saving, setSaving] = useState(false);
   const [viewer, setViewer] = useState(null); // { clientId, index }
+  const [pointsFor, setPointsFor] = useState(null); // id de la clienta cuyos puntos se ven
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -240,18 +244,23 @@ export default function Clientas({ today, clients, setClients, catalog, flash, o
         </p>
       </div>
 
-      {clients.length > 0 && (
-        <div className="segmented">
-          <button className={`segBtn ${view === "lista" ? "segActive" : ""}`} onClick={() => setView("lista")}>
-            Lista
-          </button>
+      <div className="segmented">
+        <button className={`segBtn ${view === "lista" ? "segActive" : ""}`} onClick={() => setView("lista")}>
+          Lista
+        </button>
+        {clients.length > 0 && (
           <button className={`segBtn ${view === "ranking" ? "segActive" : ""}`} onClick={() => setView("ranking")}>
             Ranking
           </button>
-        </div>
-      )}
+        )}
+        <button className={`segBtn ${view === "gift" ? "segActive" : ""}`} onClick={() => setView("gift")}>
+          Gift cards
+        </button>
+      </div>
 
-      {view === "ranking" ? (
+      {view === "gift" ? (
+        <GiftCards today={today} clients={clients} catalog={catalog} flash={flash} reloadClients={reloadClients} />
+      ) : view === "ranking" ? (
         <Ranking today={today} clients={clients} />
       ) : (
         <>
@@ -283,6 +292,8 @@ export default function Clientas({ today, clients, setClients, catalog, flash, o
                   key={c.id}
                   c={c}
                   today={today}
+                  loyaltyOn={!!loyalty?.enabled}
+                  onPoints={() => setPointsFor(c.id)}
                   onEdit={() => startEdit(c)}
                   onSchedule={() => onSchedule(c.id)}
                   onAddPhoto={(file) => addPhoto(c, file)}
@@ -303,11 +314,151 @@ export default function Clientas({ today, clients, setClients, catalog, flash, o
           onDelete={(photo) => deletePhoto(viewerClient, photo)}
         />
       )}
+
+      {pointsFor && clients.find((c) => c.id === pointsFor) && (
+        <PointsSheet
+          client={clients.find((c) => c.id === pointsFor)}
+          loyalty={loyalty}
+          flash={flash}
+          onChanged={reloadClients}
+          onClose={() => setPointsFor(null)}
+        />
+      )}
     </>
   );
 }
 
-function ClientCard({ c, today, onEdit, onSchedule, onAddPhoto, onOpenPhoto }) {
+function PointsSheet({ client, loyalty, flash, onChanged, onClose }) {
+  const [history, setHistory] = useState([]);
+  const [amount, setAmount] = useState("");
+  const [reason, setReason] = useState("");
+
+  const load = async () => {
+    try {
+      setHistory(await api.getPointsHistory(client.id));
+    } catch {
+      flash("No se pudo cargar el historial.");
+    }
+  };
+  useEffect(() => {
+    load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [client.id]);
+
+  const refresh = () => {
+    load();
+    onChanged();
+  };
+
+  const adjust = async (sign) => {
+    const n = Math.abs(Math.round(Number(amount) || 0));
+    if (!n) return flash("Poné cuántos puntos.");
+    try {
+      await api.adjustPoints(client.id, sign * n, reason);
+      setAmount("");
+      setReason("");
+      flash(sign > 0 ? `Le sumaste ${n} puntos.` : `Le restaste ${n} puntos.`);
+      refresh();
+    } catch (err) {
+      flash(err.message || "No se pudo guardar.");
+    }
+  };
+
+  const redeem = async (r) => {
+    if (!window.confirm(`¿Canjear "${r.name}" por ${r.points} puntos?`)) return;
+    try {
+      await api.redeemReward(client.id, r.id);
+      flash(`Canjeado: ${r.name}.`);
+      refresh();
+    } catch (err) {
+      flash(err.message || "No se pudo canjear.");
+    }
+  };
+
+  const undo = async (m) => {
+    if (!window.confirm("¿Borrar este movimiento de puntos?")) return;
+    try {
+      await api.deletePointsMove(m.id);
+      refresh();
+    } catch {
+      flash("No se pudo borrar.");
+    }
+  };
+
+  const rewards = loyalty?.rewards || [];
+
+  return (
+    <div className="sheetBackdrop" onClick={onClose}>
+      <div className="sheet" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true" aria-label={`Puntos de ${client.name}`}>
+        <div className="sheetHandle" aria-hidden="true" />
+        <div className="cardHeader">
+          <h2 className="h2">Puntos de {client.name}</h2>
+          <button type="button" className="linkBtn" onClick={onClose}>Cerrar</button>
+        </div>
+
+        <div className="pointsHero">
+          <div className="totalNumber" style={{ fontSize: 40 }}>{client.points}</div>
+          <div className="totalLabel">puntos</div>
+        </div>
+
+        {rewards.length > 0 && (
+          <>
+            <div className="fieldLabel">Premios</div>
+            <div className="card cardList" style={{ boxShadow: "none" }}>
+              {rewards.map((r) => {
+                const missing = r.points - client.points;
+                return (
+                  <div key={r.id} className="turnoRow">
+                    <div className="turnoMain">
+                      <div className="entryName">{r.name}</div>
+                      <div className="entryTime">
+                        {r.points} pts · {rewardDetail(r)}
+                        {missing > 0 && <> · le faltan {missing}</>}
+                      </div>
+                    </div>
+                    <button className="secondaryBtn" disabled={missing > 0} onClick={() => redeem(r)}>Canjear</button>
+                  </div>
+                );
+              })}
+            </div>
+            <p className="hint" style={{ marginTop: -6 }}>Los descuentos se pueden canjear directo en la Caja al cobrarle.</p>
+          </>
+        )}
+
+        <div className="fieldLabel" style={{ marginTop: 14 }}>Sumar o restar a mano</div>
+        <div className="form" style={{ marginBottom: 8 }}>
+          <input className="input" style={{ flex: 0.6 }} type="number" min="1" inputMode="numeric" placeholder="Pts" value={amount} onChange={(e) => setAmount(e.target.value)} aria-label="Cantidad de puntos" />
+          <input className="input" style={{ flex: 1.4 }} placeholder="Motivo (opcional)" value={reason} onChange={(e) => setReason(e.target.value)} />
+        </div>
+        <div className="formActions" style={{ justifyContent: "flex-start" }}>
+          <button type="button" className="secondaryBtn" onClick={() => adjust(1)}>＋ Sumar</button>
+          <button type="button" className="secondaryBtn" onClick={() => adjust(-1)}>− Restar</button>
+        </div>
+
+        <div className="fieldLabel" style={{ marginTop: 18 }}>Historial</div>
+        {history.length === 0 ? (
+          <p className="hint">Todavía no tiene movimientos. Suma puntos cada vez que la cobrás en la Caja.</p>
+        ) : (
+          history.map((m) => (
+            <div key={m.id} className="miniRow">
+              <span>
+                <span className="hint">{fmtShortDate(m.date)}</span> {m.reason}
+              </span>
+              <span className="entryRight">
+                <b className={m.points > 0 ? "sumOk" : "sumBad"}>{m.points > 0 ? `+${m.points}` : m.points}</b>
+                {!m.entryId && (
+                  <button className="iconBtn" onClick={() => undo(m)} aria-label="Borrar movimiento">×</button>
+                )}
+              </span>
+            </div>
+          ))
+        )}
+      </div>
+    </div>
+  );
+}
+
+function ClientCard({ c, today, loyaltyOn, onPoints, onEdit, onSchedule, onAddPhoto, onOpenPhoto }) {
   const fileRef = useRef(null);
   const shown = c.photos.slice(0, 4);
   const extra = c.photos.length - shown.length;
@@ -326,6 +477,20 @@ function ClientCard({ c, today, onEdit, onSchedule, onAddPhoto, onOpenPhoto }) {
             {c.visits > 0 && <span>· {c.visits} {c.visits === 1 ? "visita" : "visitas"}</span>}
           </div>
           {c.birthday && <div className="clientBday">🎂 {fmtBirthday(c.birthday)}</div>}
+          {(loyaltyOn || c.giftCards.length > 0) && (
+            <div className="clientPerks">
+              {loyaltyOn && (
+                <button className="pointsPill" onClick={onPoints} aria-label={`Ver puntos de ${c.name}`}>
+                  ⭐ {c.points} pts
+                </button>
+              )}
+              {c.giftCards.map((g) => (
+                <span key={g.id} className="tag tagGift">
+                  🎁 {g.kind === "amount" ? `Gift card ${fmtMoney(g.balance)}` : giftValueLabel(g)}
+                </span>
+              ))}
+            </div>
+          )}
         </div>
         <button className="linkBtn" onClick={onEdit}>Editar</button>
       </div>

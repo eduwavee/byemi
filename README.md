@@ -32,6 +32,8 @@ La app tiene cinco pestañas: **Caja**, **Agenda**, **Clientas**, **Avisos** y *
 | | |
 |---|---|
 | **Cobros del día** | Nombre de la clienta (opcional), tipo de servicio, extras y monto. Si hay precios cargados, el monto se completa solo (servicio + extras). Se navega día por día o se elige una fecha. |
+| **Forma de pago** | Cada cobro se marca como **efectivo**, **transferencia** o **las dos** (se anota cuánto fue en efectivo y el resto queda como transferencia). La seña se marca al agendar el turno. Se puede cambiar después tocando la etiqueta del cobro. El total del día y el resumen muestran cuánto entró por cada lado. |
+| **Puntos y gift cards al cobrar** | Si la clienta tiene ficha, la Caja muestra sus puntos, los premios que le alcanzan y sus gift cards activas. Al elegir uno se descuenta del precio y queda a la vista cuánto cobrarle. Si se borra el cobro, vuelven los puntos y la gift card. |
 | **Gastos** | Esmaltes, limas, lo que sea: se anotan aparte y se descuentan en el resumen. |
 | **Reparto del día** | El total se divide en **Insumos**, **Ganancia** y una tercera parte con nombre propio (por ejemplo "Meta: Televisor"). Los porcentajes se editan y tienen que sumar 100 %. Un gráfico de anillo muestra cuánto va a cada lado. |
 | **Meta de ahorro** | Se le pone un monto a la tercera parte y aparece una barra de progreso con lo acumulado y lo que falta. Se puede reiniciar cuando se cumple. |
@@ -56,6 +58,15 @@ La app tiene cinco pestañas: **Caja**, **Agenda**, **Clientas**, **Avisos** y *
 | **Historial automático** | Última visita, cantidad de visitas y total gastado se calculan solos cruzando las fichas con los cobros de la Caja. |
 | **Ranking** | Las que más vienen, las que más invierten y las que hace más de 60 días que no vienen ni tienen turno, con un botón para escribirles. |
 | **Búsqueda** | Por nombre, servicio o nota. Desde la ficha se agenda un turno directo. |
+| **Puntos** | Cada ficha muestra los puntos de la clienta. Desde ahí se ve el historial, se suman o restan puntos a mano (con motivo) y se canjean premios. |
+| **Gift cards** | Tarjetas de regalo virtuales para una clienta con ficha o para una nueva (la ficha se arma sola). Valen por un servicio o por un monto en pesos (con saldo si se usa de a partes), con mensaje, "de parte de", vencimiento y cinco diseños. Se mandan como **link**: al abrirlo, la clienta ve una caja de regalo que se abre con confeti y su tarjeta adentro, con el código, la fecha de vencimiento y un botón para reservar turno por WhatsApp. Los datos viajan dentro del link (después del `#`), así que no hace falta servidor. También se pueden mandar como imagen. Si la pagaron, el cobro queda anotado en la Caja con su forma de pago. |
+
+**Ajustes → Puntos y premios**
+
+| | |
+|---|---|
+| **Reglas** | Puntos por visita y puntos por cada tanta plata que paga (por ejemplo 1 punto cada $1.000). Se puede apagar todo el sistema. |
+| **Premios** | Lista libre: nombre, cuántos puntos cuesta y qué da (descuento en %, descuento en $, un servicio gratis u otro regalo). |
 
 **Avisos**
 
@@ -130,7 +141,9 @@ Hecho con **React 18** y **Vite 5**, sin dependencias más allá de React. Sin f
 | `clients` | Fichas de clientas |
 | `appointments` | Turnos, con seña y el cobro que los cerró |
 | `photos` | Fotos de cada clienta (como imagen, dentro de la base) |
-| `config` | Reparto, precios, horario, mensajes, fecha del último backup y la clave (hasheada) |
+| `giftcards` | Gift cards: código, para quién, valor, saldo, diseño, vencimiento, cómo se pagó y en qué cobros se usó |
+| `points` | Movimientos de puntos de cada clienta (ganados, canjeados y ajustes a mano) |
+| `config` | Reparto, precios, horario, mensajes, puntos y premios, fecha del último backup y la clave (hasheada) |
 
 ## Verlo en tu compu
 
@@ -188,7 +201,7 @@ Si ya había datos en el backend viejo: antes de publicar esta versión, entrar 
 
 - Sincronizar entre dos celulares (hoy cada celular tiene sus propios datos).
 - Varias profesionales en el mismo salón, cada una con su caja y su reparto.
-- Vincular los cobros a la ficha por id, no por nombre.
+- Vincular por id los cobros viejos (los nuevos ya quedan vinculados a la ficha; los anteriores se siguen cruzando por nombre).
 - Envío automático de recordatorios (API de WhatsApp Business).
 
 ## Sobre el proyecto

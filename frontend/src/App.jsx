@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback, useMemo } from "react";
 import { api } from "./api";
 import { askPersistentStorage } from "./db";
-import { toLocalDateStr, DEFAULT_CATALOG, DEFAULT_AGENDA } from "./utils";
+import { toLocalDateStr, DEFAULT_CATALOG, DEFAULT_AGENDA, DEFAULT_LOYALTY } from "./utils";
 import { INSPO_PHOTOS, INSTAGRAM_URL, INSTAGRAM_HANDLE } from "./inspo";
 import Caja from "./Caja";
 import Agenda from "./Agenda";
@@ -68,6 +68,7 @@ function Main({ onLogout }) {
   const [reminderCfg, setReminderCfg] = useState(DEFAULT_REMINDERS);
   const [catalog, setCatalog] = useState(DEFAULT_CATALOG);
   const [agendaCfg, setAgendaCfg] = useState(DEFAULT_AGENDA);
+  const [loyalty, setLoyalty] = useState(DEFAULT_LOYALTY);
   const [preselectClientId, setPreselectClientId] = useState(null);
   const [cajaPrefill, setCajaPrefill] = useState(null);
   const [toast, setToast] = useState(null);
@@ -105,6 +106,7 @@ function Main({ onLogout }) {
     api.getReminderConfig().then(setReminderCfg).catch(() => {});
     api.getCatalog().then(setCatalog).catch(() => {});
     api.getAgendaConfig().then(setAgendaCfg).catch(() => {});
+    api.getLoyalty().then(setLoyalty).catch(() => {});
   }, [reloadAll]);
 
   // los datos viven solo en este celular: si hace mas de una semana que no hay backup, se avisa
@@ -142,10 +144,12 @@ function Main({ onLogout }) {
   const attend = (appt) => {
     setCajaPrefill({
       appointmentId: appt.id,
+      clientId: appt.clientId,
       date: appt.date,
       name: appt.name,
       service: appt.service,
       deposit: appt.deposit || 0,
+      depositMethod: appt.depositMethod || "",
     });
     goTo("caja");
   };
@@ -185,6 +189,7 @@ function Main({ onLogout }) {
               flash={flash}
               clients={clients}
               catalog={catalog}
+              loyalty={loyalty}
               prefill={cajaPrefill}
               onPrefillUsed={(saved) => {
                 setCajaPrefill(null);
@@ -212,7 +217,9 @@ function Main({ onLogout }) {
               today={today}
               clients={clients}
               setClients={setClients}
+              reloadClients={loadClients}
               catalog={catalog}
+              loyalty={loyalty}
               flash={flash}
               onSchedule={scheduleFor}
             />
@@ -236,6 +243,8 @@ function Main({ onLogout }) {
               setCatalog={setCatalog}
               agendaCfg={agendaCfg}
               setAgendaCfg={setAgendaCfg}
+              loyalty={loyalty}
+              setLoyalty={setLoyalty}
               flash={flash}
               onLogout={onLogout}
             />

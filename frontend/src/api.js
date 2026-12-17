@@ -2,6 +2,7 @@
 // guardando todo en el celular (ver db.js), así que no hace falta pagar un servidor
 // y la app anda sin internet. Las funciones mantienen los mismos nombres y respuestas.
 import { tx, getAll, getByIndex, get, put, remove, getConfig, setConfig, uid, stamp, STORES } from "./db";
+import { DEFAULT_LOYALTY, computeDiscounts, giftStatus, payLabel, paymentSplit, pointsFor, sumPayments } from "./utils";
 
 const SESSION_KEY = "byemi:session";
 const MIN_LENGTH = 4;
@@ -54,7 +55,15 @@ const DEFAULTS = {
   },
   // daysOff: 0 = domingo ... 6 = sabado
   agenda: { start: "09:00", end: "19:00", daysOff: [0] },
+  // sistema de puntos: reglas y premios, todo editable desde Ajustes
+  loyalty: DEFAULT_LOYALTY,
+  // datos del salón que van en los links de las gift cards
+  salon: { phone: "" },
 };
+
+const PAY_KEYS = ["efectivo", "transferencia", "mixto"];
+const cleanMethod = (m) => (PAY_KEYS.includes(m) ? m : "");
+const cleanDepositMethod = (m) => (m === "efectivo" || m === "transferencia" ? m : "");
 
 const readConfig = async (key) => ({ ...DEFAULTS[key], ...(await getConfig(key)) });
 
@@ -158,9 +167,26 @@ const cleanClient = (body) => {
   return c;
 };
 
-// las visitas se cruzan con la caja por nombre (sin distinguir mayusculas)
-function withStats(client, { entries, appointments, photos, today }) {
-  const visits = entries.filter((e) => sameName(e.name, client.name));
+// un cobro es de la clienta si quedó vinculado a su ficha o, en los cobros viejos, por el nombre
+const isClientEntry = (e, client) =>
+  e.kind !== "giftcard" && (e.clientId ? e.clientId === client.id : sameName(e.name, client.name));
+
+const pointsBalance = (moves, clientId) =>
+  moves.reduce((sum, m) => (m.clientId === clientId ? sum + (Number(m.points) || 0) : sum), 0);
+
+const giftView = (g, today) => ({
+  id: g.id,
+  code: g.code,
+  kind: g.kind,
+  service: g.service,
+  amount: g.amount,
+  balance: g.balance,
+  expires: g.expires,
+  status: giftStatus(g, today),
+});
+
+function withStats(client, { entries, appointments, photos, points, giftcards, today }) {
+  const visits = entries.filter((e) => isClientEntry(e, client));
   const next = appointments
     .filter((a) => a.clientId === client.id && a.date >= today && !a.entryId)
     .map((a) => a.date)
@@ -176,6 +202,10 @@ function withStats(client, { entries, appointments, photos, today }) {
     visits: visits.length,
     totalSpent: visits.reduce((s, e) => s + e.amount, 0),
     nextAppointment: next || null,
+    points: pointsBalance(points, client.id),
+    giftCards: giftcards
+      .filter((g) => g.clientId === client.id && giftStatus(g, today) === "activa")
+      .map((g) => giftView(g, today)),
     photos: photos
       .filter((p) => p.clientId === client.id)
       .sort((a, b) => byCreated(b, a))
@@ -187,15 +217,48 @@ function withStats(client, { entries, appointments, photos, today }) {
 }
 
 async function loadClients(filterId) {
-  const [clients, entries, appointments, photos] = await Promise.all(
-    ["clients", "entries", "appointments", "photos"].map(getAll)
+  const [clients, entries, appointments, photos, points, giftcards] = await Promise.all(
+    ["clients", "entries", "appointments", "photos", "points", "giftcards"].map(getAll)
   );
-  const ctx = { entries, appointments, photos, today: todayStr() };
+  const ctx = { entries, appointments, photos, points, giftcards, today: todayStr() };
   return clients
     .filter((c) => !filterId || c.id === filterId)
     .sort((a, b) => a.name.localeCompare(b.name, "es", { sensitivity: "base" }))
     .map((c) => withStats(c, ctx));
 }
+
+// ---------- cobros ----------
+
+const entryView = (e) => ({
+  id: e.id,
+  name: e.name,
+  clientId: e.clientId || null,
+  amount: e.amount,
+  gross: e.gross || e.amount,
+  discounts: e.discounts || [],
+  time: e.time,
+  serviceType: e.serviceType,
+  extras: e.extras || [],
+  payMethod: e.payMethod || "",
+  cashPart: e.cashPart || 0,
+  deposit: e.deposit || 0,
+  depositMethod: e.depositMethod || "",
+  kind: e.kind || "",
+});
+
+// ---------- gift cards ----------
+
+// sin letras que se confundan (0/O, 1/I)
+const CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+const newCode = (taken) => {
+  let code;
+  do {
+    code = "EMI-" + Array.from(crypto.getRandomValues(new Uint8Array(4)), (b) => CODE_CHARS[b % CODE_CHARS.length]).join("");
+  } while (taken.has(code));
+  return code;
+};
+
+const usedOf = (card) => (card.redemptions || []).reduce((s, r) => s + (Number(r.amount) || 0), 0);
 
 // ---------- turnos ----------
 
@@ -208,6 +271,7 @@ async function appointmentView(a, clientsById) {
     time: a.time,
     service: a.service,
     deposit: a.deposit,
+    depositMethod: a.depositMethod || "",
     remindedAt: a.remindedAt || null,
     done: !!a.entryId,
     name: c ? c.name : "",
@@ -216,7 +280,7 @@ async function appointmentView(a, clientsById) {
 }
 
 async function saveAppointment(id, body) {
-  const { clientId, date, time, service, deposit } = body;
+  const { clientId, date, time, service, deposit, depositMethod } = body;
   if (!clientId || !date) fail("Falta la clienta o la fecha");
   if (!(await get("clients", clientId))) fail("Clienta no encontrada");
   const current = id ? await get("appointments", id) : null;
@@ -232,6 +296,7 @@ async function saveAppointment(id, body) {
     time: time || "",
     service: service || "",
     deposit: Math.max(0, Number(deposit) || 0),
+    depositMethod: cleanDepositMethod(depositMethod),
   };
   await put("appointments", appt);
   return appointmentView(appt);
@@ -303,6 +368,8 @@ function buildSummary(entries, expenses, start, end) {
     ...totals(rows),
     days,
     serviceBreakdown,
+    byMethod: sumPayments(rows),
+    discountsTotal: rows.reduce((s, r) => s + (r.discounts || []).reduce((a, d) => a + d.amount, 0), 0),
     expensesTotal: totals(expenses.filter(inRange(start, end))).total,
   };
 }
@@ -315,8 +382,29 @@ const EXPORTS = {
   ingresos: async () => ({
     rows: (await getAll("entries"))
       .sort((a, b) => (a.date === b.date ? byCreated(a, b) : a.date < b.date ? -1 : 1))
-      .map((r) => ({ ...r, extras: (r.extras || []).join(", ") })),
-    columns: { date: "Fecha", time: "Hora", name: "Clienta", serviceType: "Servicio", extras: "Extras", amount: "Monto" },
+      .map((r) => {
+        const split = paymentSplit(r);
+        return {
+          ...r,
+          extras: (r.extras || []).join(", "),
+          pago: payLabel(r.payMethod),
+          efectivo: split.efectivo,
+          transferencia: split.transferencia,
+          descuentos: (r.discounts || []).map((d) => `${d.label} (-${d.amount})`).join(", "),
+        };
+      }),
+    columns: {
+      date: "Fecha",
+      time: "Hora",
+      name: "Clienta",
+      serviceType: "Servicio",
+      extras: "Extras",
+      amount: "Cobrado",
+      pago: "Forma de pago",
+      efectivo: "Efectivo",
+      transferencia: "Transferencia",
+      descuentos: "Descuentos",
+    },
   }),
   gastos: async () => ({
     rows: (await getAll("expenses")).sort((a, b) => (a.date === b.date ? byCreated(a, b) : a.date < b.date ? -1 : 1)),
@@ -335,6 +423,33 @@ const EXPORTS = {
         .sort((a, b) => (a.date + a.time < b.date + b.time ? -1 : 1))
         .map((a) => ({ ...a, name: clients.get(a.clientId)?.name || "", done: yesNo(a.entryId) })),
       columns: { date: "Fecha", time: "Hora", name: "Clienta", service: "Servicio", deposit: "Seña", done: "Vino" },
+    };
+  },
+  giftcards: async () => {
+    const today = todayStr();
+    return {
+      rows: (await getAll("giftcards"))
+        .sort(byCreated)
+        .map((g) => ({
+          ...g,
+          valor: g.kind === "amount" ? g.amount : g.service,
+          saldo: g.kind === "amount" ? g.balance : "",
+          estado: giftStatus(g, today),
+          pago: g.paidMethod ? payLabel(g.paidMethod) : "Sin cobrar",
+          alta: (g.createdAt || "").slice(0, 10),
+        })),
+      columns: {
+        code: "Código",
+        toName: "Para",
+        from: "De parte de",
+        valor: "Vale por",
+        saldo: "Saldo",
+        estado: "Estado",
+        expires: "Vence",
+        price: "Precio",
+        pago: "Pago",
+        alta: "Alta",
+      },
     };
   },
 };
@@ -370,6 +485,9 @@ async function saveFile(blob, filename) {
   return true;
 }
 
+// para compartir la imagen de una gift card
+export const shareFile = saveFile;
+
 // ---------- backup ----------
 
 // convierte "2025-03-01 14:22:11" (formato SQLite, en UTC) a ISO
@@ -402,6 +520,14 @@ async function normalizeBackup(data) {
     time: r.time || "",
     serviceType: pick(r, "serviceType", "service_type") || "",
     extras: parseList(r.extras),
+    clientId: r.clientId || null,
+    kind: r.kind || "",
+    payMethod: cleanMethod(r.payMethod),
+    cashPart: Number(r.cashPart) || 0,
+    deposit: Number(r.deposit) || 0,
+    depositMethod: cleanDepositMethod(r.depositMethod),
+    gross: Number(r.gross) || Number(r.amount) || 0,
+    discounts: Array.isArray(r.discounts) ? r.discounts : [],
     createdAt: isoFrom(pick(r, "createdAt", "created_at")),
   }));
   const expenses = list("expenses").map((r) => ({
@@ -427,6 +553,7 @@ async function normalizeBackup(data) {
     time: r.time || "",
     service: r.service || "",
     deposit: Number(r.deposit) || 0,
+    depositMethod: cleanDepositMethod(r.depositMethod),
     entryId: pick(r, "entryId", "entry_id") || null,
     remindedAt: pick(r, "remindedAt", "reminded_at") || null,
     createdAt: isoFrom(pick(r, "createdAt", "created_at")),
@@ -451,6 +578,8 @@ async function normalizeBackup(data) {
     clients,
     appointments,
     photos,
+    giftcards: list("giftcards"),
+    points: list("points"),
     config,
     skippedPhotos: list("photos").length - withData.length,
   };
@@ -488,44 +617,128 @@ export const api = {
 
   // ----- caja -----
   async getEntries(date) {
-    return (await getByIndex("entries", "date", date)).sort(byCreated).map(({ id, name, amount, time, serviceType, extras }) => ({
-      id, name, amount, time, serviceType, extras,
-    }));
+    return (await getByIndex("entries", "date", date)).sort(byCreated).map(entryView);
   },
   async getDates() {
     const dates = new Set((await getAll("entries")).map((e) => e.date));
     return [...dates].sort().reverse();
   },
-  async addEntry(date, { name, amount, time, serviceType, extras, appointmentId }) {
-    const parsedAmount = Number(amount);
-    if (!parsedAmount || parsedAmount <= 0) fail("Monto invalido");
-    const entry = {
-      id: uid(),
-      date,
-      name: (name || "Clienta").trim() || "Clienta",
-      amount: parsedAmount,
-      time: time || "",
-      serviceType: serviceType || "",
-      extras: Array.isArray(extras) ? extras : [],
-      createdAt: stamp(),
-    };
-    await tx(["entries", "appointments"], "readwrite", async (s, d) => {
+  // amount = precio del servicio. Si se usa un premio o una gift card, se descuenta
+  // y lo que queda guardado como "amount" es la plata que realmente se cobró.
+  async addEntry(date, { name, amount, time, serviceType, extras, appointmentId, clientId, payMethod, cashPart, rewardId, giftCardId }) {
+    const gross = Number(amount);
+    if (!gross || gross <= 0) fail("Monto invalido");
+    const [loyalty, catalog] = await Promise.all([readConfig("loyalty"), readConfig("catalog")]);
+    const reward = rewardId ? (loyalty.rewards || []).find((r) => r.id === rewardId) : null;
+    if (rewardId && !reward) fail("Ese premio ya no existe");
+
+    return tx(["entries", "appointments", "clients", "points", "giftcards"], "readwrite", async (s, d) => {
+      const appt = appointmentId ? await d(s.appointments.get(appointmentId)) : null;
+      // la ficha: la del turno, la elegida o la que tenga el mismo nombre
+      let client = null;
+      const wantedId = appt?.clientId || clientId;
+      if (wantedId) client = await d(s.clients.get(wantedId));
+      if (!client && name) client = (await d(s.clients.getAll())).find((c) => sameName(c.name, name)) || null;
+
+      if (reward) {
+        if (!client) fail("Para canjear un premio, el cobro tiene que ser de una clienta con ficha");
+        const moves = await d(s.points.index("clientId").getAll(client.id));
+        if (pointsBalance(moves, client.id) < reward.points) fail("No le alcanzan los puntos para ese premio");
+      }
+      const card = giftCardId ? await d(s.giftcards.get(giftCardId)) : null;
+      if (giftCardId && (!card || giftStatus(card, todayStr()) !== "activa")) fail("Esa gift card ya no está activa");
+
+      const { discounts, toCharge } = computeDiscounts({ gross, reward, giftCard: card, catalog });
+      const deposit = appt ? Math.min(toCharge, Number(appt.deposit) || 0) : 0;
+      const method = toCharge - deposit > 0 ? cleanMethod(payMethod) : "";
+      const entry = {
+        id: uid(),
+        date,
+        name: (client?.name || name || "Clienta").trim() || "Clienta",
+        clientId: client?.id || null,
+        amount: toCharge,
+        gross,
+        discounts,
+        time: time || "",
+        serviceType: serviceType || "",
+        extras: Array.isArray(extras) ? extras : [],
+        payMethod: method,
+        cashPart: method === "mixto" ? Math.max(0, Number(cashPart) || 0) : 0,
+        deposit,
+        depositMethod: deposit ? cleanDepositMethod(appt.depositMethod) : "",
+        kind: "",
+        createdAt: stamp(),
+      };
       s.entries.put(entry);
       // si viene de un turno ("Vino"), lo marca como atendido
-      if (appointmentId) {
-        const appt = await d(s.appointments.get(appointmentId));
-        if (appt) s.appointments.put({ ...appt, entryId: entry.id });
+      if (appt) s.appointments.put({ ...appt, entryId: entry.id });
+
+      if (client && loyalty.enabled) {
+        const earned = pointsFor(toCharge, loyalty);
+        if (earned > 0) {
+          s.points.put({ id: uid(), clientId: client.id, entryId: entry.id, date, points: earned, reason: `Visita: ${entry.serviceType || "servicio"}`, createdAt: stamp() });
+        }
+      }
+      if (reward) {
+        s.points.put({ id: uid(), clientId: client.id, entryId: entry.id, date, points: -reward.points, reason: `Canje: ${reward.name}`, createdAt: stamp() });
+      }
+      if (card) {
+        const used = discounts.find((x) => x.type === "giftcard")?.amount || 0;
+        s.giftcards.put({
+          ...card,
+          balance: card.kind === "amount" ? Math.max(0, (Number(card.balance) || 0) - used) : card.balance,
+          usedAt: card.kind === "amount" ? card.usedAt || null : date,
+          redemptions: [...(card.redemptions || []), { date, entryId: entry.id, amount: used }],
+        });
+      }
+      return entryView(entry);
+    });
+  },
+  // cambiar la forma de pago después de cargado el cobro
+  async updateEntryPayment(id, { payMethod, cashPart, depositMethod }) {
+    const entry = await get("entries", id);
+    if (!entry) fail("Cobro no encontrado");
+    const method = cleanMethod(payMethod);
+    const updated = {
+      ...entry,
+      payMethod: method,
+      cashPart: method === "mixto" ? Math.max(0, Number(cashPart) || 0) : 0,
+      depositMethod: depositMethod !== undefined ? cleanDepositMethod(depositMethod) : entry.depositMethod || "",
+    };
+    await tx(["entries", "giftcards"], "readwrite", async (s, d) => {
+      s.entries.put(updated);
+      // si es la venta de una gift card, la tarjeta también registra cómo se pagó
+      if (entry.kind === "giftcard" && entry.giftCardId) {
+        const card = await d(s.giftcards.get(entry.giftCardId));
+        if (card) s.giftcards.put({ ...card, paidMethod: method });
       }
     });
-    const { createdAt, ...out } = entry;
-    return out;
+    return entryView(updated);
   },
   async deleteEntry(id) {
-    await tx(["entries", "appointments"], "readwrite", async (s, d) => {
+    await tx(["entries", "appointments", "points", "giftcards"], "readwrite", async (s, d) => {
+      const entry = await d(s.entries.get(id));
       s.entries.delete(id);
       // el turno vuelve a quedar pendiente si se borra su cobro
       for (const appt of await d(s.appointments.index("entryId").getAll(id))) {
         s.appointments.put({ ...appt, entryId: null });
+      }
+      // se devuelven los puntos ganados y los canjeados con ese cobro
+      for (const key of await d(s.points.index("entryId").getAllKeys(id))) s.points.delete(key);
+      // y la gift card usada vuelve a tener saldo
+      for (const card of await d(s.giftcards.getAll())) {
+        const r = (card.redemptions || []).find((x) => x.entryId === id);
+        if (r) {
+          s.giftcards.put({
+            ...card,
+            balance: card.kind === "amount" ? (Number(card.balance) || 0) + r.amount : card.balance,
+            usedAt: card.kind === "amount" ? card.usedAt || null : null,
+            redemptions: card.redemptions.filter((x) => x.entryId !== id),
+          });
+        }
+        if (entry?.kind === "giftcard" && card.saleEntryId === id) {
+          s.giftcards.put({ ...card, saleEntryId: null, paidMethod: "" });
+        }
       }
     });
   },
@@ -619,8 +832,9 @@ export const api = {
   },
   // borra tambien sus turnos y fotos
   async deleteClient(id) {
-    const photoIds = await tx(["clients", "appointments", "photos"], "readwrite", async (s, d) => {
+    const photoIds = await tx(["clients", "appointments", "photos", "points"], "readwrite", async (s, d) => {
       s.clients.delete(id);
+      for (const key of await d(s.points.index("clientId").getAllKeys(id))) s.points.delete(key);
       for (const key of await d(s.appointments.index("clientId").getAllKeys(id))) s.appointments.delete(key);
       const keys = await d(s.photos.index("clientId").getAllKeys(id));
       for (const key of keys) s.photos.delete(key);
@@ -663,6 +877,194 @@ export const api = {
   },
   deleteAppointment: (id) => remove("appointments", id),
 
+  getSalon: () => readConfig("salon"),
+  saveSalon: ({ phone }) => setConfig("salon", { phone: String(phone || "").trim() }),
+
+  // ----- puntos -----
+  getLoyalty: () => readConfig("loyalty"),
+  async saveLoyalty({ enabled, perVisit, amountEvery, amountPoints, rewards }) {
+    const types = ["percent", "fixed", "service", "other"];
+    const list = (Array.isArray(rewards) ? rewards : [])
+      .map((r) => ({
+        id: r.id || uid(),
+        name: String(r.name || "").trim(),
+        points: Math.max(1, Math.round(Number(r.points) || 0)),
+        type: types.includes(r.type) ? r.type : "other",
+        value: Math.max(0, Number(r.value) || 0),
+        service: String(r.service || ""),
+      }))
+      .filter((r) => r.name);
+    for (const r of list) {
+      if (r.type === "percent" && (r.value <= 0 || r.value > 100)) fail(`"${r.name}": el descuento tiene que ser entre 1 y 100%`);
+      if (r.type === "fixed" && r.value <= 0) fail(`"${r.name}": poné cuánta plata descuenta`);
+      if (r.type === "service" && !r.service) fail(`"${r.name}": elegí qué servicio regala`);
+    }
+    return setConfig("loyalty", {
+      enabled: !!enabled,
+      perVisit: Math.max(0, Math.round(Number(perVisit) || 0)),
+      amountEvery: Math.max(0, Math.round(Number(amountEvery) || 0)),
+      amountPoints: Math.max(0, Math.round(Number(amountPoints) || 0)),
+      rewards: list,
+    });
+  },
+  async getPointsHistory(clientId) {
+    return (await getByIndex("points", "clientId", clientId)).sort((a, b) => byCreated(b, a));
+  },
+  // sumar o restar puntos a mano (con un motivo)
+  async adjustPoints(clientId, points, reason) {
+    const n = Math.round(Number(points) || 0);
+    if (!n) fail("Poné cuántos puntos");
+    if (!(await get("clients", clientId))) fail("Clienta no encontrada");
+    const move = { id: uid(), clientId, entryId: null, date: todayStr(), points: n, reason: String(reason || "").trim() || (n > 0 ? "Puntos de regalo" : "Ajuste"), createdAt: stamp() };
+    await put("points", move);
+    return move;
+  },
+  // canje desde la ficha (por ejemplo un regalo que no es descuento)
+  async redeemReward(clientId, rewardId) {
+    const loyalty = await readConfig("loyalty");
+    const reward = (loyalty.rewards || []).find((r) => r.id === rewardId);
+    if (!reward) fail("Ese premio ya no existe");
+    return tx("points", "readwrite", async (s, d) => {
+      const moves = await d(s.points.index("clientId").getAll(clientId));
+      if (pointsBalance(moves, clientId) < reward.points) fail("No le alcanzan los puntos");
+      const move = { id: uid(), clientId, entryId: null, date: todayStr(), points: -reward.points, reason: `Canje: ${reward.name}`, createdAt: stamp() };
+      s.points.put(move);
+      return move;
+    });
+  },
+  deletePointsMove: (id) => remove("points", id),
+
+  // ----- gift cards -----
+  async getGiftCards() {
+    const [cards, clients] = await Promise.all([getAll("giftcards"), getAll("clients")]);
+    const byId = new Map(clients.map((c) => [c.id, c]));
+    const today = todayStr();
+    return cards
+      .sort((a, b) => byCreated(b, a))
+      .map((g) => {
+        const c = byId.get(g.clientId);
+        return {
+          ...g,
+          toName: c ? c.name : g.toName,
+          phone: c ? c.phone : "",
+          hasClient: !!c,
+          used: usedOf(g),
+          status: giftStatus(g, today),
+        };
+      });
+  },
+  // crea o edita. Si es para una clienta nueva, le arma la ficha. Si se la pagaron, anota el cobro en la Caja.
+  async saveGiftCard(id, body) {
+    const kind = body.kind === "amount" ? "amount" : "service";
+    const amount = Math.max(0, Number(body.amount) || 0);
+    const service = String(body.service || "").trim();
+    if (kind === "amount" && amount <= 0) fail("Poné el monto de la gift card");
+    if (kind === "service" && !service) fail("Elegí por qué servicio vale");
+    if (!body.clientId && !String(body.newClient?.name || "").trim()) fail("Elegí para quién es");
+    const paidMethod = PAY_KEYS.includes(body.paidMethod) ? body.paidMethod : "";
+    const price = Math.max(0, Number(body.price) || 0);
+    if (paidMethod && price <= 0) fail("Poné cuánto te pagaron por la gift card");
+    const expires = /^\d{4}-\d{2}-\d{2}$/.test(body.expires || "") ? body.expires : "";
+
+    return tx(["giftcards", "clients", "entries"], "readwrite", async (s, d) => {
+      const current = id ? await d(s.giftcards.get(id)) : null;
+      if (id && !current) fail("Gift card no encontrada");
+
+      let client;
+      if (body.clientId) {
+        client = await d(s.clients.get(body.clientId));
+        if (!client) fail("Clienta no encontrada");
+      } else {
+        client = { id: uid(), ...cleanClient({ name: body.newClient.name, phone: body.newClient.phone }), createdAt: stamp() };
+        s.clients.put(client);
+      }
+
+      const taken = new Set((await d(s.giftcards.getAll())).map((g) => g.code));
+      const used = current ? usedOf(current) : 0;
+      const card = {
+        id: id || uid(),
+        code: current?.code || newCode(taken),
+        createdAt: current?.createdAt || stamp(),
+        redemptions: current?.redemptions || [],
+        usedAt: current?.usedAt || null,
+        saleEntryId: current?.saleEntryId || null,
+        clientId: client.id,
+        toName: client.name,
+        from: String(body.from || "").trim(),
+        message: String(body.message || "").trim(),
+        kind,
+        service: kind === "service" ? service : "",
+        amount: kind === "amount" ? amount : 0,
+        balance: kind === "amount" ? Math.max(0, amount - used) : 0,
+        expires,
+        design: String(body.design || "rosa"),
+        paidMethod,
+        price: paidMethod ? price : 0,
+      };
+
+      // el cobro de la venta en la Caja
+      const sale = card.saleEntryId ? await d(s.entries.get(card.saleEntryId)) : null;
+      if (paidMethod) {
+        const entry = {
+          id: sale?.id || uid(),
+          date: sale?.date || todayStr(),
+          time: sale?.time || new Date().toLocaleTimeString("es-AR", { hour: "2-digit", minute: "2-digit" }),
+          createdAt: sale?.createdAt || stamp(),
+          name: `Gift card para ${client.name}`,
+          clientId: null,
+          amount: price,
+          gross: price,
+          discounts: [],
+          serviceType: "Gift card",
+          extras: [],
+          payMethod: paidMethod,
+          cashPart: paidMethod === "mixto" ? sale?.cashPart || 0 : 0,
+          deposit: 0,
+          depositMethod: "",
+          kind: "giftcard",
+          giftCardId: card.id,
+        };
+        s.entries.put(entry);
+        card.saleEntryId = entry.id;
+      } else if (sale) {
+        s.entries.delete(sale.id);
+        card.saleEntryId = null;
+      }
+      s.giftcards.put(card);
+      return { ...card, newClientId: body.clientId ? null : client.id };
+    });
+  },
+  // borra la gift card y, si se había cobrado, también ese cobro de la Caja
+  async deleteGiftCard(id) {
+    await tx(["giftcards", "entries"], "readwrite", async (s, d) => {
+      const card = await d(s.giftcards.get(id));
+      if (card?.saleEntryId) s.entries.delete(card.saleEntryId);
+      s.giftcards.delete(id);
+    });
+  },
+  // marcarla como usada (o deshacerlo) sin pasar por la Caja
+  async setGiftCardUsed(id, used) {
+    const card = await get("giftcards", id);
+    if (!card) fail("Gift card no encontrada");
+    const today = todayStr();
+    let updated;
+    if (card.kind === "amount") {
+      const redemptions = used
+        ? [...(card.redemptions || []), { date: today, entryId: null, amount: card.balance, manual: true }]
+        : (card.redemptions || []).filter((r) => !r.manual);
+      updated = { ...card, redemptions, balance: Math.max(0, card.amount - usedOf({ redemptions })) };
+    } else {
+      updated = {
+        ...card,
+        usedAt: used ? today : null,
+        redemptions: used ? card.redemptions || [] : (card.redemptions || []).filter((r) => !r.manual),
+      };
+      if (used && !updated.redemptions.length) updated.redemptions = [{ date: today, entryId: null, amount: 0, manual: true }];
+    }
+    await put("giftcards", updated);
+    return updated;
+  },
+
   // ----- backup -----
   async exportCsv(table) {
     const { rows, columns } = await EXPORTS[table]();
@@ -673,7 +1075,9 @@ export const api = {
   },
   // copia completa, con las fotos y sin la clave
   async exportBackup() {
-    const [entries, expenses, clients, appointments, photos, config] = await Promise.all(STORES.map(getAll));
+    const [entries, expenses, clients, appointments, photos, config, giftcards, points] = await Promise.all(
+      STORES.map(getAll)
+    );
     const backup = {
       app: "byemi",
       version: 2,
@@ -686,6 +1090,8 @@ export const api = {
         photos.map(async ({ blob, ...p }) => ({ ...p, dataUrl: await blobToDataUrl(blob) }))
       ),
       config: Object.fromEntries(config.filter((c) => c.key in DEFAULTS).map((c) => [c.key, c.value])),
+      giftcards,
+      points,
     };
     const blob = new Blob([JSON.stringify(backup)], { type: "application/json" });
     const saved = await saveFile(blob, `byemi-backup-${todayStr()}.json`);
@@ -702,7 +1108,7 @@ export const api = {
     }
     const b = await normalizeBackup(data);
     await tx(STORES, "readwrite", (s) => {
-      for (const name of ["entries", "expenses", "clients", "appointments", "photos"]) {
+      for (const name of ["entries", "expenses", "clients", "appointments", "photos", "giftcards", "points"]) {
         s[name].clear();
         for (const row of b[name]) s[name].put(row);
       }

@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from "react";
 import { api } from "./api";
+import { fmtMoney, REWARD_TYPES, rewardDetail } from "./utils";
 
 const WEEKDAYS = [
   { n: 1, label: "Lun" },
@@ -16,17 +17,20 @@ const EXPORTS = [
   { key: "gastos", label: "Gastos" },
   { key: "clientas", label: "Clientas" },
   { key: "turnos", label: "Turnos" },
+  { key: "giftcards", label: "Gift cards" },
 ];
 
-export default function Ajustes({ catalog, setCatalog, agendaCfg, setAgendaCfg, flash, onLogout }) {
+export default function Ajustes({ catalog, setCatalog, agendaCfg, setAgendaCfg, loyalty, setLoyalty, flash, onLogout }) {
   return (
     <>
       <div className="sectionIntro">
         <h2 className="sectionTitle">Ajustes</h2>
-        <p className="sectionSub">Copias de seguridad, precios, horario y clave.</p>
+        <p className="sectionSub">Copias de seguridad, precios, puntos, horario y clave.</p>
       </div>
       <Backup flash={flash} />
       <PriceList catalog={catalog} setCatalog={setCatalog} flash={flash} />
+      <Loyalty loyalty={loyalty} setLoyalty={setLoyalty} catalog={catalog} flash={flash} />
+      <SalonPhone flash={flash} />
       <WorkHours agendaCfg={agendaCfg} setAgendaCfg={setAgendaCfg} flash={flash} />
       <Password flash={flash} onLogout={onLogout} />
     </>
@@ -116,6 +120,147 @@ function PriceList({ catalog, setCatalog, flash }) {
 
       <div className="formActions" style={{ marginTop: 14 }}>
         <button className="primaryBtn" onClick={save}>Guardar precios</button>
+      </div>
+    </div>
+  );
+}
+
+function SalonPhone({ flash }) {
+  const [phone, setPhone] = useState("");
+  useEffect(() => {
+    api.getSalon().then((s) => setPhone(s.phone || "")).catch(() => {});
+  }, []);
+
+  const save = async (e) => {
+    e.preventDefault();
+    try {
+      await api.saveSalon({ phone });
+      flash("WhatsApp guardado.");
+    } catch {
+      flash("No se pudo guardar.");
+    }
+  };
+
+  return (
+    <form className="card" onSubmit={save}>
+      <div className="cardHeader">
+        <h2 className="h2">Tu WhatsApp</h2>
+      </div>
+      <p className="hint" style={{ marginTop: -6 }}>
+        Va en el link de las gift cards, en el botón “Reservar mi turno”, para que la clienta te escriba directo.
+      </p>
+      <div className="form" style={{ marginTop: 12, marginBottom: 0 }}>
+        <input className="input" type="tel" inputMode="tel" placeholder="Ej: 11 2345 6789" value={phone} onChange={(e) => setPhone(e.target.value)} />
+        <button type="submit" className="secondaryBtn">Guardar</button>
+      </div>
+    </form>
+  );
+}
+
+let tempId = 0;
+
+function Loyalty({ loyalty, setLoyalty, catalog, flash }) {
+  const [draft, setDraft] = useState(loyalty);
+  useEffect(() => setDraft(loyalty), [loyalty]);
+
+  const set = (patch) => setDraft((d) => ({ ...d, ...patch }));
+  const updateReward = (i, patch) =>
+    setDraft((d) => ({ ...d, rewards: d.rewards.map((r, j) => (j === i ? { ...r, ...patch } : r)) }));
+  const removeReward = (i) => setDraft((d) => ({ ...d, rewards: d.rewards.filter((_, j) => j !== i) }));
+  const addReward = () =>
+    setDraft((d) => ({
+      ...d,
+      rewards: [...d.rewards, { id: `new-${++tempId}`, name: "", points: 100, type: "percent", value: 10, service: "" }],
+    }));
+
+  const save = async () => {
+    try {
+      // los premios nuevos reciben su id definitivo al guardar
+      const body = { ...draft, rewards: draft.rewards.map((r) => (String(r.id).startsWith("new-") ? { ...r, id: "" } : r)) };
+      setLoyalty(await api.saveLoyalty(body));
+      flash("Puntos y premios guardados.");
+    } catch (err) {
+      flash(err.message || "No se pudo guardar.");
+    }
+  };
+
+  const example = Number(draft.perVisit || 0) + (Number(draft.amountEvery) > 0 ? Math.floor(20000 / draft.amountEvery) * Number(draft.amountPoints || 0) : 0);
+
+  return (
+    <div className="card">
+      <div className="cardHeader">
+        <h2 className="h2">Puntos y premios</h2>
+        <label className="switch">
+          <input type="checkbox" checked={!!draft.enabled} onChange={(e) => set({ enabled: e.target.checked })} />
+          <span>{draft.enabled ? "Activado" : "Apagado"}</span>
+        </label>
+      </div>
+      <p className="hint" style={{ marginTop: -6 }}>
+        Cada vez que cobrás a una clienta con ficha, suma puntos. Con los puntos canjea los premios que vos armes.
+      </p>
+
+      {draft.enabled && (
+        <>
+          <div className="fieldLabel" style={{ marginTop: 14 }}>Cómo se ganan</div>
+          <div className="ruleRow">
+            <span>Por cada visita</span>
+            <input className="smallInput" type="number" min="0" inputMode="numeric" value={draft.perVisit} onChange={(e) => set({ perVisit: e.target.value })} aria-label="Puntos por visita" />
+            <span className="hint">pts</span>
+          </div>
+          <div className="ruleRow">
+            <span>Por cada $</span>
+            <input className="smallInput" style={{ width: 90 }} type="number" min="0" inputMode="numeric" value={draft.amountEvery} onChange={(e) => set({ amountEvery: e.target.value })} aria-label="Cada cuánta plata" />
+            <span className="hint">que paga,</span>
+            <input className="smallInput" type="number" min="0" inputMode="numeric" value={draft.amountPoints} onChange={(e) => set({ amountPoints: e.target.value })} aria-label="Puntos por esa plata" />
+            <span className="hint">pts</span>
+          </div>
+          <p className="hint">Ejemplo: una clienta que paga {fmtMoney(20000)} suma <b>{example} puntos</b>. Poné 0 en lo que no quieras usar.</p>
+
+          <div className="fieldLabel" style={{ marginTop: 18 }}>Premios</div>
+          {draft.rewards.length === 0 && <p className="hint">Todavía no hay premios. Agregá uno.</p>}
+          {draft.rewards.map((r, i) => (
+            <div key={r.id} className="rewardEdit">
+              <div className="rewardTop">
+                <input className="labelInput" value={r.name} placeholder="Nombre del premio (ej: 10% off)" onChange={(e) => updateReward(i, { name: e.target.value })} aria-label="Nombre del premio" />
+                <button className="iconBtn" onClick={() => removeReward(i)} aria-label={`Quitar ${r.name}`}>×</button>
+              </div>
+              <div className="rewardFields">
+                <label className="fieldInline">
+                  <span className="hint">Cuesta</span>
+                  <input className="smallInput" type="number" min="1" inputMode="numeric" value={r.points} onChange={(e) => updateReward(i, { points: e.target.value })} aria-label="Puntos que cuesta" />
+                  <span className="hint">pts</span>
+                </label>
+                <select className="smallSelect" value={r.type} onChange={(e) => updateReward(i, { type: e.target.value })} aria-label="Tipo de premio">
+                  {REWARD_TYPES.map((t) => <option key={t.key} value={t.key}>{t.label}</option>)}
+                </select>
+                {r.type === "percent" && (
+                  <label className="fieldInline">
+                    <input className="smallInput" type="number" min="1" max="100" value={r.value} onChange={(e) => updateReward(i, { value: e.target.value })} aria-label="Porcentaje" />
+                    <span className="hint">%</span>
+                  </label>
+                )}
+                {r.type === "fixed" && (
+                  <label className="fieldInline">
+                    <span className="hint">$</span>
+                    <input className="smallInput" style={{ width: 96 }} type="number" min="1" value={r.value} onChange={(e) => updateReward(i, { value: e.target.value })} aria-label="Monto del descuento" />
+                  </label>
+                )}
+                {r.type === "service" && (
+                  <select className="smallSelect" value={r.service} onChange={(e) => updateReward(i, { service: e.target.value })} aria-label="Servicio que regala">
+                    <option value="">Elegí servicio…</option>
+                    {catalog.services.map((sv) => <option key={sv.name} value={sv.name}>{sv.name}</option>)}
+                  </select>
+                )}
+              </div>
+              {r.name && <div className="rewardPreview">{rewardDetail(r)}</div>}
+            </div>
+          ))}
+          <button className="linkBtn" onClick={addReward}>+ Agregar premio</button>
+        </>
+      )}
+
+      <div className="formActions" style={{ marginTop: 14 }}>
+        <button className="primaryBtn" onClick={save}>Guardar puntos</button>
       </div>
     </div>
   );

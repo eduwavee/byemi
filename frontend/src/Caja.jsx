@@ -5,6 +5,13 @@ import {
   fmtMoney,
   fmtDateLabel,
   suggestedPrice,
+  computeDiscounts,
+  giftValueLabel,
+  payLabel,
+  pointsFor,
+  rewardDetail,
+  sumPayments,
+  PAY_METHODS,
 } from "./utils";
 
 const DEFAULT_SPLIT = {
@@ -23,6 +30,7 @@ export default function Caja({
   flash,
   clients,
   catalog,
+  loyalty,
   prefill,
   onPrefillUsed,
   onEntriesChanged,
@@ -40,6 +48,11 @@ export default function Caja({
   const [extras, setExtras] = useState([]);
   // el monto se completa solo con la lista de precios hasta que se lo toca a mano
   const [amountTouched, setAmountTouched] = useState(false);
+  const [payMethod, setPayMethod] = useState("");
+  const [cashPart, setCashPart] = useState("");
+  const [rewardId, setRewardId] = useState("");
+  const [giftCardId, setGiftCardId] = useState("");
+  const [editPay, setEditPay] = useState(null); // cobro al que se le cambia la forma de pago
   const [expenses, setExpenses] = useState([]);
   const [expenseDesc, setExpenseDesc] = useState("");
   const [expenseAmount, setExpenseAmount] = useState("");
@@ -107,6 +120,34 @@ export default function Caja({
     [expenses]
   );
 
+  const payTotals = useMemo(() => sumPayments(entries), [entries]);
+
+  // la ficha de la clienta que se está cobrando (por el turno o por el nombre)
+  const matchedClient = useMemo(() => {
+    if (prefill?.clientId) return clients.find((c) => c.id === prefill.clientId) || null;
+    const n = name.trim().toLowerCase();
+    return n ? clients.find((c) => c.name.toLowerCase() === n) || null : null;
+  }, [clients, name, prefill]);
+
+  const loyaltyOn = !!loyalty?.enabled;
+  const clientPoints = matchedClient?.points || 0;
+  const rewards = loyaltyOn ? loyalty.rewards || [] : [];
+  const reward = rewards.find((r) => r.id === rewardId) || null;
+  const clientGiftCards = matchedClient?.giftCards || [];
+  const giftCard = clientGiftCards.find((g) => g.id === giftCardId) || null;
+
+  // si cambia la clienta, se sueltan el premio y la gift card elegidos
+  useEffect(() => {
+    setRewardId("");
+    setGiftCardId("");
+  }, [matchedClient?.id]);
+
+  const gross = Number(amount) || 0;
+  const { discounts, toCharge } = computeDiscounts({ gross, reward, giftCard, catalog });
+  const depositNow = prefill ? Math.min(toCharge, prefill.deposit || 0) : 0;
+  const chargeNow = toCharge - depositNow;
+  const willEarn = matchedClient && loyaltyOn ? pointsFor(toCharge, loyalty) : 0;
+
   const serviceNames = catalog.services.map((s) => s.name);
   const extraNames = catalog.extras.map((x) => x.name);
 
@@ -124,6 +165,8 @@ export default function Caja({
     setServiceType(prefill.service || "");
     setExtras([]);
     setAmountTouched(false);
+    setPayMethod("");
+    setCashPart("");
     window.scrollTo({ top: 0, behavior: "smooth" });
   }, [prefill]);
 
@@ -151,6 +194,14 @@ export default function Caja({
       flash("Elegí el tipo de servicio.");
       return;
     }
+    if (chargeNow > 0 && !payMethod) {
+      flash("Elegí cómo te pagó: efectivo o transferencia.");
+      return;
+    }
+    if (payMethod === "mixto" && chargeNow > 0 && !(Number(cashPart) > 0 && Number(cashPart) < chargeNow)) {
+      flash(`Poné cuánto te dio en efectivo (menos de ${fmtMoney(chargeNow)}).`);
+      return;
+    }
     const time = new Date().toLocaleTimeString("es-AR", { hour: "2-digit", minute: "2-digit" });
     try {
       const created = await api.addEntry(currentDate, {
@@ -160,6 +211,11 @@ export default function Caja({
         serviceType,
         extras,
         appointmentId: prefill?.appointmentId,
+        clientId: matchedClient?.id,
+        payMethod,
+        cashPart,
+        rewardId,
+        giftCardId,
       });
       setEntries((prev) => [...prev, created]);
       setName("");
@@ -167,14 +223,31 @@ export default function Caja({
       setAmountTouched(false);
       setServiceType("");
       setExtras([]);
+      setPayMethod("");
+      setCashPart("");
+      setRewardId("");
+      setGiftCardId("");
+      const earned = matchedClient && loyaltyOn ? pointsFor(created.amount, loyalty) : 0;
+      if (earned > 0) flash(`Cobro guardado. ${matchedClient.name} sumó ${earned} puntos ⭐`);
       if (prefill) onPrefillUsed(true);
       if (!datesIndex.includes(currentDate)) {
         setDatesIndex((prev) => [currentDate, ...prev].sort((a, b) => (a < b ? 1 : -1)));
       }
       loadGoalProgress(split.otroGoalSince);
       onEntriesChanged();
-    } catch {
-      flash("No se pudo guardar.");
+    } catch (err) {
+      flash(err.message || "No se pudo guardar.");
+    }
+  };
+
+  const savePayment = async (entry, patch) => {
+    try {
+      const updated = await api.updateEntryPayment(entry.id, patch);
+      setEntries((list) => list.map((x) => (x.id === updated.id ? updated : x)));
+      setEditPay(null);
+      flash("Forma de pago guardada.");
+    } catch (err) {
+      flash(err.message || "No se pudo guardar.");
     }
   };
 
@@ -225,6 +298,8 @@ export default function Caja({
     setServiceType("");
     setExtras([]);
     setAmountTouched(false);
+    setPayMethod("");
+    setCashPart("");
   };
 
   const shiftDate = (delta) => {
@@ -348,6 +423,7 @@ export default function Caja({
           {entries.length} {entries.length === 1 ? "clienta" : "clientas"}
           {expensesTotal > 0 && <> · quedan {fmtMoney(total - expensesTotal)} después de gastos</>}
         </div>
+        {total > 0 && <PayBreakdown totals={payTotals} />}
       </div>
 
       <div className="card">
@@ -358,7 +434,8 @@ export default function Caja({
               {prefill.deposit > 0 && (
                 <div>
                   Dejó seña de {fmtMoney(prefill.deposit)}
-                  {Number(amount) > 0 && <> — cobrale {fmtMoney(Math.max(0, Number(amount) - prefill.deposit))}</>}
+                  {prefill.depositMethod && <> ({payLabel(prefill.depositMethod).toLowerCase()})</>}
+                  {gross > 0 && <> — cobrale {fmtMoney(chargeNow)}</>}
                 </div>
               )}
             </div>
@@ -382,7 +459,8 @@ export default function Caja({
           <input
             className="input"
             style={{ flex: 1 }}
-            placeholder="Monto"
+            placeholder="Precio"
+            aria-label="Precio del servicio"
             inputMode="decimal"
             type="number"
             min="0"
@@ -397,6 +475,7 @@ export default function Caja({
         </form>
 
         <div className="fieldLabel">Tipo de servicio</div>
+
         <div className="chipRow">
           {serviceNames.map((s) => (
             <button
@@ -423,6 +502,116 @@ export default function Caja({
             </button>
           ))}
         </div>
+
+        {matchedClient && (loyaltyOn || clientGiftCards.length > 0) && (
+          <div className="perksBox" style={{ marginTop: 16 }}>
+            <div className="perksHead">
+              <b>{matchedClient.name}</b>
+              {loyaltyOn && <span className="pointsPill">⭐ {clientPoints} pts</span>}
+            </div>
+            {clientGiftCards.length > 0 && (
+              <>
+                <div className="fieldLabel">Gift card para usar</div>
+                <div className="chipRow">
+                  {clientGiftCards.map((g) => (
+                    <button
+                      type="button"
+                      key={g.id}
+                      className={`chip chipGift ${giftCardId === g.id ? "chipActive" : ""}`}
+                      onClick={() => setGiftCardId(giftCardId === g.id ? "" : g.id)}
+                    >
+                      🎁 {g.kind === "amount" ? `Saldo ${fmtMoney(g.balance)}` : giftValueLabel(g)}
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
+            {loyaltyOn && rewards.length > 0 && (
+              <>
+                <div className="fieldLabel" style={{ marginTop: clientGiftCards.length ? 12 : 0 }}>Canjear puntos</div>
+                <div className="chipRow">
+                  {rewards.map((r) => {
+                    const ok = clientPoints >= r.points;
+                    return (
+                      <button
+                        type="button"
+                        key={r.id}
+                        disabled={!ok}
+                        className={`chip chipReward ${rewardId === r.id ? "chipActive" : ""}`}
+                        onClick={() => setRewardId(rewardId === r.id ? "" : r.id)}
+                        title={ok ? "" : `Le faltan ${r.points - clientPoints} puntos`}
+                      >
+                        {r.name} · {r.points} pts
+                      </button>
+                    );
+                  })}
+                </div>
+                {reward && reward.type === "other" && (
+                  <div className="hint" style={{ marginTop: 6 }}>Se descuentan {reward.points} puntos y le das: {reward.name}.</div>
+                )}
+              </>
+            )}
+          </div>
+        )}
+
+        {gross > 0 && (discounts.length > 0 || willEarn > 0) && (
+          <div className="chargeBox">
+            {discounts.length > 0 && (
+              <>
+                <div className="miniRow"><span>Precio</span><span>{fmtMoney(gross)}</span></div>
+                {discounts.map((d) => (
+                  <div key={d.type} className="miniRow discountRow">
+                    <span>{d.label}</span>
+                    <span>−{fmtMoney(d.amount)}</span>
+                  </div>
+                ))}
+                <div className="miniRow"><b>A cobrar</b><b>{fmtMoney(toCharge)}</b></div>
+              </>
+            )}
+            {willEarn > 0 && <div className="earnNote">Con este cobro suma {willEarn} puntos ⭐</div>}
+          </div>
+        )}
+
+        {(chargeNow > 0 || gross === 0) && (
+          <>
+            <div className="fieldLabel" style={{ marginTop: 14 }}>¿Cómo te pagó?</div>
+            <div className="chipRow">
+              {PAY_METHODS.map((m) => (
+                <button
+                  type="button"
+                  key={m.key}
+                  className={`chip chipPay ${payMethod === m.key ? "chipActive" : ""}`}
+                  onClick={() => setPayMethod(m.key)}
+                >
+                  {m.label}
+                </button>
+              ))}
+            </div>
+            {payMethod === "mixto" && (
+              <div className="mixRow">
+                <label className="fieldInline">
+                  <span className="hint">En efectivo $</span>
+                  <input
+                    className="smallInput"
+                    style={{ width: 110 }}
+                    type="number"
+                    min="0"
+                    inputMode="decimal"
+                    value={cashPart}
+                    onChange={(e) => setCashPart(e.target.value)}
+                  />
+                </label>
+                {Number(cashPart) > 0 && chargeNow > 0 && (
+                  <span className="hint">y {fmtMoney(Math.max(0, chargeNow - Number(cashPart)))} por transferencia</span>
+                )}
+              </div>
+            )}
+          </>
+        )}
+        {gross > 0 && chargeNow === 0 && discounts.length > 0 && (
+          <div className="hint" style={{ marginTop: 14 }}>Lo cubre todo {giftCard ? "la gift card" : "el premio"}: no hay que cobrarle nada.</div>
+        )}
+
       </div>
 
       <div className="card cardList">
@@ -440,10 +629,24 @@ export default function Caja({
                   <div className="entryName">{e.name}</div>
                   <div className="entryTime">
                     {e.time}
-                    {e.serviceType && <span className="tag">{e.serviceType}</span>}
+                    {e.serviceType && <span className={`tag ${e.kind === "giftcard" ? "tagGift" : ""}`}>{e.serviceType}</span>}
                   </div>
                   {e.extras && e.extras.length > 0 && (
                     <div className="entryExtras">{e.extras.join(" · ")}</div>
+                  )}
+                  {e.discounts.length > 0 && (
+                    <div className="entryDiscounts">
+                      {e.discounts.map((d) => `${d.label}${d.amount ? ` −${fmtMoney(d.amount)}` : ""}`).join(" · ")}
+                    </div>
+                  )}
+                  {(e.amount > 0 || e.deposit > 0) && (
+                    <button
+                      className={`payTag ${e.payMethod || (e.amount - e.deposit <= 0) ? "" : "payTagMissing"}`}
+                      onClick={() => setEditPay(e)}
+                      aria-label={`Cambiar forma de pago de ${e.name}`}
+                    >
+                      {entryPayText(e)} ✎
+                    </button>
                   )}
                 </div>
                 <div className="entryRight">
@@ -646,6 +849,20 @@ export default function Caja({
                 </div>
               </div>
 
+              {summaryData.total > 0 && summaryData.byMethod && (
+                <div className="summarySection">
+                  <div className="fieldLabel">Cómo te pagaron</div>
+                  <div className="miniRow"><span>💵 Efectivo</span><b>{fmtMoney(summaryData.byMethod.efectivo)}</b></div>
+                  <div className="miniRow"><span>📲 Transferencia</span><b>{fmtMoney(summaryData.byMethod.transferencia)}</b></div>
+                  {summaryData.byMethod.sinIndicar > 0 && (
+                    <div className="miniRow"><span>Sin indicar</span><b>{fmtMoney(summaryData.byMethod.sinIndicar)}</b></div>
+                  )}
+                  {summaryData.discountsTotal > 0 && (
+                    <div className="miniRow"><span>Cubierto con gift cards y premios</span><b>{fmtMoney(summaryData.discountsTotal)}</b></div>
+                  )}
+                </div>
+              )}
+
               {summaryData.expensesTotal > 0 && (
                 <div className="summarySection">
                   <div className="miniRow">
@@ -712,7 +929,88 @@ export default function Caja({
           )}
         </div>
       )}
+
+      {editPay && <PaySheet entry={editPay} onClose={() => setEditPay(null)} onSave={(patch) => savePayment(editPay, patch)} />}
     </>
+  );
+}
+
+function entryPayText(e) {
+  const rest = e.amount - e.deposit;
+  const parts = [];
+  if (e.deposit > 0) parts.push(`Seña ${payLabel(e.depositMethod, true).toLowerCase()}`);
+  if (rest > 0) parts.push(e.payMethod === "mixto" ? `${fmtMoney(e.cashPart)} efvo. + ${fmtMoney(rest - e.cashPart)} transf.` : payLabel(e.payMethod));
+  return parts.join(" · ") || "Sin cobro";
+}
+
+function PayBreakdown({ totals }) {
+  return (
+    <div className="payBreakdown">
+      <span>💵 Efectivo <b>{fmtMoney(totals.efectivo)}</b></span>
+      <span>📲 Transf. <b>{fmtMoney(totals.transferencia)}</b></span>
+      {totals.sinIndicar > 0 && <span className="payMissing">Sin indicar <b>{fmtMoney(totals.sinIndicar)}</b></span>}
+    </div>
+  );
+}
+
+// cambiar cómo pagó, después de cargado el cobro
+function PaySheet({ entry, onClose, onSave }) {
+  const rest = entry.amount - entry.deposit;
+  const [method, setMethod] = useState(entry.payMethod);
+  const [cash, setCash] = useState(entry.cashPart || "");
+  const [depositMethod, setDepositMethod] = useState(entry.depositMethod);
+
+  const save = (e) => {
+    e.preventDefault();
+    onSave({ payMethod: method, cashPart: cash, depositMethod });
+  };
+
+  return (
+    <div className="sheetBackdrop" onClick={onClose}>
+      <form className="sheet" onSubmit={save} onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true" aria-label="Forma de pago">
+        <div className="sheetHandle" aria-hidden="true" />
+        <div className="cardHeader">
+          <h2 className="h2">¿Cómo te pagó {entry.name}?</h2>
+          <button type="button" className="linkBtn" onClick={onClose}>Cerrar</button>
+        </div>
+        {entry.deposit > 0 && (
+          <div className="field">
+            <span className="fieldLabel">Seña de {fmtMoney(entry.deposit)}</span>
+            <div className="chipRow">
+              {PAY_METHODS.filter((m) => m.key !== "mixto").map((m) => (
+                <button type="button" key={m.key} className={`chip chipPay ${depositMethod === m.key ? "chipActive" : ""}`} onClick={() => setDepositMethod(m.key)}>
+                  {m.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+        {rest > 0 && (
+          <div className="field">
+            <span className="fieldLabel">{entry.deposit > 0 ? `El resto: ${fmtMoney(rest)}` : `Total: ${fmtMoney(rest)}`}</span>
+            <div className="chipRow">
+              {PAY_METHODS.map((m) => (
+                <button type="button" key={m.key} className={`chip chipPay ${method === m.key ? "chipActive" : ""}`} onClick={() => setMethod(m.key)}>
+                  {m.label}
+                </button>
+              ))}
+            </div>
+            {method === "mixto" && (
+              <div className="mixRow">
+                <label className="fieldInline">
+                  <span className="hint">En efectivo $</span>
+                  <input className="smallInput" style={{ width: 110 }} type="number" min="0" inputMode="decimal" value={cash} onChange={(e) => setCash(e.target.value)} />
+                </label>
+                {Number(cash) > 0 && <span className="hint">y {fmtMoney(Math.max(0, rest - Number(cash)))} por transferencia</span>}
+              </div>
+            )}
+          </div>
+        )}
+        <div className="formActions">
+          <button type="submit" className="primaryBtn">Guardar</button>
+        </div>
+      </form>
+    </div>
   );
 }
 

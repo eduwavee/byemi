@@ -3,6 +3,8 @@ import { api } from "./api";
 import {
   addDays,
   fmtMoney,
+  payLabel,
+  PAY_METHODS,
   fmtShortDate,
   minToTime,
   parseDate,
@@ -49,7 +51,7 @@ export default function Agenda({
   const openNew = useCallback(
     (date, time = "", clientId = "") => {
       const c = clients.find((x) => x.id === clientId);
-      setSheet({ draft: { clientId, date, time, service: c?.service || "", deposit: "" } });
+      setSheet({ draft: { clientId, date, time, service: c?.service || "", deposit: "", depositMethod: "" } });
     },
     [clients]
   );
@@ -64,7 +66,14 @@ export default function Agenda({
   const openEdit = (a) =>
     setSheet({
       id: a.id,
-      draft: { clientId: a.clientId, date: a.date, time: a.time, service: a.service, deposit: a.deposit || "" },
+      draft: {
+        clientId: a.clientId,
+        date: a.date,
+        time: a.time,
+        service: a.service,
+        deposit: a.deposit || "",
+        depositMethod: a.depositMethod || "",
+      },
     });
 
   const afterChange = () => {
@@ -154,7 +163,12 @@ export default function Agenda({
                     <span className="entryName">{a.name}</span>
                     <span className="apptTags">
                       {a.service && <span className="tag">{a.service}</span>}
-                      {a.deposit > 0 && <span className="tag tagMint">Seña {fmtMoney(a.deposit)}</span>}
+                      {a.deposit > 0 && (
+                        <span className="tag tagMint">
+                          Seña {fmtMoney(a.deposit)}
+                          {a.depositMethod && ` · ${payLabel(a.depositMethod, true).toLowerCase()}`}
+                        </span>
+                      )}
                     </span>
                   </span>
                 </button>
@@ -226,6 +240,7 @@ function TurnoSheet({ sheet, today, clients, catalog, appts, flash, onClose, onS
     if (!draft.clientId) return flash("Elegí una clienta.");
     if (draft.clientId === NEW_CLIENT && !newClient.name.trim()) return flash("Poné el nombre de la clienta.");
     if (!draft.date) return flash("Elegí el día.");
+    if (Number(draft.deposit) > 0 && !draft.depositMethod) return flash("Elegí cómo te pagó la seña.");
     setSaving(true);
     try {
       let clientId = draft.clientId;
@@ -353,6 +368,24 @@ function TurnoSheet({ sheet, today, clients, catalog, appts, flash, onClose, onS
             onChange={(e) => set({ deposit: e.target.value })}
           />
         </label>
+
+        {Number(draft.deposit) > 0 && (
+          <div className="field">
+            <span className="fieldLabel">¿Cómo te pagó la seña?</span>
+            <div className="chipRow">
+              {PAY_METHODS.filter((m) => m.key !== "mixto").map((m) => (
+                <button
+                  type="button"
+                  key={m.key}
+                  className={`chip chipPay ${draft.depositMethod === m.key ? "chipActive" : ""}`}
+                  onClick={() => set({ depositMethod: m.key })}
+                >
+                  {m.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
 
         {overlap && (
           <div className="warnBox">
